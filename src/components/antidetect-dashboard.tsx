@@ -14,6 +14,11 @@ import {
   IconX,
   IconRepost,
 } from "./icons";
+import {
+  ULTRABRAIN_PROFILES,
+  NICHE_HOT_COMMENTS,
+  type UltraBrainMode,
+} from "@/engine/ultrabrain/modes";
 
 interface Props {
   initialAccounts: Array<PlatformAccount & { config?: BotConfig }>;
@@ -141,6 +146,16 @@ export function AntidetectDashboard({ initialAccounts, initialStatus }: Props) {
   const [targetTweetUrl, setTargetTweetUrl] = useState("");
   const [retweetTargetAccount, setRetweetTargetAccount] = useState<PlatformAccount | null>(null);
 
+  // Modal UltraBrain: Comentário Magnético Real de Teste
+  const [commentModalOpen, setCommentModalOpen] = useState(false);
+  const [commentTargetAccount, setCommentTargetAccount] = useState<PlatformAccount | null>(null);
+  const [targetTweetCommentUrl, setTargetTweetCommentUrl] = useState("");
+  const [commentCategory, setCommentCategory] = useState<"hearts" | "provocative" | "profileTeasers" | "questions" | "custom">("provocative");
+  const [commentInputText, setCommentInputText] = useState("Nossa senhora, não tenho maturidade pra essa foto... 🔥🤤");
+
+  // UltraBrain: Modo Ativo de Ação do Bot
+  const [ultraBrainMode, setUltraBrainMode] = useState<UltraBrainMode>("aggressive");
+
   // Modal 6: Editar Auth Token da Conta
   const [tokenModalOpen, setTokenModalOpen] = useState(false);
   const [editingTokenAccount, setEditingTokenAccount] = useState<PlatformAccount | null>(null);
@@ -209,6 +224,34 @@ export function AntidetectDashboard({ initialAccounts, initialStatus }: Props) {
     } catch {}
   }, []);
 
+  const fetchUltraBrain = useCallback(async () => {
+    try {
+      const res = await fetch("/api/automation/ultrabrain", { cache: "no-store" });
+      const data = await res.json();
+      if (data.ok && data.activeMode) {
+        setUltraBrainMode(data.activeMode);
+      }
+    } catch {}
+  }, []);
+
+  async function handleSwitchUltraBrainMode(newMode: UltraBrainMode) {
+    setUltraBrainMode(newMode);
+    try {
+      const res = await fetch("/api/automation/ultrabrain", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: newMode }),
+      });
+      const data = await res.json();
+      if (data.ok) {
+        toast.show(`🧠 ${data.message}`);
+        await refresh();
+      }
+    } catch {
+      toast.show("Erro ao alternar modo UltraBrain.");
+    }
+  }
+
   // Alternar Ligar / Desligar Postagem de Vídeos do Drive
   async function toggleDrivePosting() {
     setBusy("toggle_drive_posting");
@@ -258,11 +301,13 @@ export function AntidetectDashboard({ initialAccounts, initialStatus }: Props) {
     refresh();
     fetchCadence();
     fetchDrivePosting();
+    fetchUltraBrain();
     const poll = setInterval(() => {
       if (document.visibilityState === "visible") {
         refresh();
         fetchCadence();
         fetchDrivePosting();
+        fetchUltraBrain();
       }
     }, 8_000);
     const tick = setInterval(() => setNow(Date.now()), 15_000);
@@ -270,7 +315,7 @@ export function AntidetectDashboard({ initialAccounts, initialStatus }: Props) {
       clearInterval(poll);
       clearInterval(tick);
     };
-  }, [refresh]);
+  }, [refresh, fetchCadence, fetchDrivePosting, fetchUltraBrain]);
 
   // Loop de Execução Contínua em Background (Quando o Bot está Ligado)
   useEffect(() => {
@@ -281,7 +326,7 @@ export function AntidetectDashboard({ initialAccounts, initialStatus }: Props) {
         const res = await fetch("/api/automation/warmup/run", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "step" }),
+          body: JSON.stringify({ action: "step", ultraBrainMode }),
         });
         const data = await res.json();
         if (data.steps && data.steps.length > 0) {
@@ -291,7 +336,11 @@ export function AntidetectDashboard({ initialAccounts, initialStatus }: Props) {
           let pText = s.targetProfile || "Ação";
           let pColor = "text-emerald-400 border-emerald-500/50 bg-emerald-950/80";
 
-          if (s.actionType.includes("LIKE")) {
+          if (s.actionType.includes("COMMENT")) {
+            pIcon = "💬";
+            pText = s.commentText ? `"${s.commentText.slice(0, 16)}..."` : `Comentou ${s.targetProfile || ""}`;
+            pColor = "text-purple-300 border-purple-500/60 bg-purple-950/90 shadow-[0_0_12px_rgba(168,85,247,0.4)]";
+          } else if (s.actionType.includes("LIKE")) {
             pIcon = "❤️";
             pText = `Like ${s.targetProfile || ""}`;
             pColor = "text-rose-400 border-rose-500/50 bg-rose-950/80";
@@ -328,9 +377,18 @@ export function AntidetectDashboard({ initialAccounts, initialStatus }: Props) {
       }
     };
 
-    const interval = setInterval(runWarmupStep, 8000);
+    const intervalMs =
+      ultraBrainMode === "ultra_aggressive"
+        ? 3500
+        : ultraBrainMode === "aggressive"
+        ? 6000
+        : ultraBrainMode === "medium"
+        ? 9000
+        : 14000;
+
+    const interval = setInterval(runWarmupStep, intervalMs);
     return () => clearInterval(interval);
-  }, [status.enabled, accounts.length, refresh]);
+  }, [status.enabled, accounts.length, ultraBrainMode, refresh]);
 
   // Carrega filtros salvos
   useEffect(() => {
@@ -493,6 +551,36 @@ export function AntidetectDashboard({ initialAccounts, initialStatus }: Props) {
       await refresh();
     } catch (e) {
       toast.show(e instanceof Error ? e.message : "Falha ao enviar retweet.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  // DISPARAR COMENTÁRIO REAL (ULTRABRAIN)
+  async function handleExecuteRealComment(e: React.FormEvent) {
+    e.preventDefault();
+    if (!commentTargetAccount) return;
+    setBusy("comment");
+    try {
+      const res = await fetch("/api/automation/actions/comment", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          accountId: commentTargetAccount.id,
+          tweetUrlOrId: targetTweetCommentUrl.trim() || undefined,
+          commentText: commentInputText.trim(),
+          ultraBrainMode,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Falha ao enviar comentário.");
+
+      toast.show(`💬 ${data.message}`);
+      setCommentModalOpen(false);
+      setTargetTweetCommentUrl("");
+      await refresh();
+    } catch (err) {
+      toast.show(err instanceof Error ? err.message : "Erro ao disparar comentário.");
     } finally {
       setBusy(null);
     }
@@ -1129,6 +1217,122 @@ export function AntidetectDashboard({ initialAccounts, initialStatus }: Props) {
       </section>
 
       {/* ============================================================== */}
+      {/* 1.6 BANNER ULTRABRAIN: MODOS DE AÇÃO & ATRAÇÃO DE SEGUIDORES   */}
+      {/* ============================================================== */}
+      <section className="liquid-glass glass-card panel-pad w-full relative overflow-hidden border border-[var(--line)] space-y-4" data-glass>
+        <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4 border-b border-[var(--line)] pb-3.5">
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="text-[20px] animate-pulse">🧠</span>
+              <h3 className="text-[16px] font-[800] tracking-tight text-[var(--ink)] flex items-center gap-2">
+                <span>UltraBrain: Modos de Ação do Robô</span>
+                <span className="text-[10px] uppercase font-mono px-2 py-0.5 rounded-full bg-purple-500/20 text-purple-300 border border-purple-500/30 font-bold">
+                  ATRAÇÃO DE SEGUIDORES
+                </span>
+              </h3>
+            </div>
+            <p className="text-[12px] text-[var(--muted)] mt-0.5">
+              Alterne a velocidade, os pensamentos cognitivos e a intensidade de comentários para fazer o nicho começar a seguir seu perfil imediatamente.
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2 text-[11px] font-mono">
+            <span className="text-[var(--muted)]">Modo Atual:</span>
+            <span className={`px-2.5 py-1 rounded-lg font-bold border ${ULTRABRAIN_PROFILES[ultraBrainMode].riskBadgeClass}`}>
+              {ULTRABRAIN_PROFILES[ultraBrainMode].badge}
+            </span>
+          </div>
+        </div>
+
+        {/* 4 Cards Interativos dos Modos */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          {(Object.keys(ULTRABRAIN_PROFILES) as UltraBrainMode[]).map((mKey) => {
+            const p = ULTRABRAIN_PROFILES[mKey];
+            const isSelected = ultraBrainMode === mKey;
+            return (
+              <div
+                key={mKey}
+                onClick={() => handleSwitchUltraBrainMode(mKey)}
+                className={`p-3.5 rounded-xl border transition-all cursor-pointer relative overflow-hidden flex flex-col justify-between ${
+                  isSelected
+                    ? `bg-gradient-to-b ${p.bgGradient} ${p.borderClass} shadow-lg ring-1 ring-purple-500/30`
+                    : "bg-[var(--sunken)]/50 border-[var(--line)] hover:bg-[var(--surface)] hover:border-zinc-700 opacity-75 hover:opacity-100"
+                }`}
+              >
+                <div>
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-[13px] font-[750] text-[var(--ink)] flex items-center gap-1.5">
+                      {p.badge}
+                    </span>
+                    <span className={`text-[9.5px] uppercase font-mono px-1.5 py-0.5 rounded border font-semibold ${p.riskBadgeClass}`}>
+                      {p.riskLevel.split(" ")[0]}
+                    </span>
+                  </div>
+
+                  <p className="text-[11px] text-[var(--muted)] mt-1.5 line-clamp-2">
+                    {p.tagline}
+                  </p>
+                </div>
+
+                <div className="mt-3 pt-2.5 border-t border-[var(--line)] space-y-1 text-[11px]">
+                  <div className="flex items-center justify-between text-[var(--ink-2)]">
+                    <span>Velocidade:</span>
+                    <span className="font-mono font-semibold text-[var(--ink)]">{p.actionsPerHour}</span>
+                  </div>
+                  <div className="flex items-center justify-between text-[var(--ink-2)]">
+                    <span>Atração Est.:</span>
+                    <span className={`font-mono font-bold ${p.colorClass}`}>{p.dailyFollowerEst}</span>
+                  </div>
+                </div>
+
+                {isSelected ? (
+                  <div className="mt-2.5 pt-1 text-[10.5px] font-bold text-center text-purple-300 flex items-center justify-center gap-1">
+                    <span className="size-1.5 rounded-full bg-purple-400 animate-ping" />
+                    <span>MODO ATIVO</span>
+                  </div>
+                ) : (
+                  <div className="mt-2.5 pt-1 text-[10.5px] text-center text-[var(--muted)] hover:text-white">
+                    Clique para ativar
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Resumo da Estratégia Ativa */}
+        <div className="p-3.5 rounded-xl border border-[var(--line)] bg-[var(--sunken)]/60 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-[12px]">
+          <div className="space-y-0.5">
+            <div className="font-[750] text-[var(--ink)] flex flex-wrap items-center gap-2">
+              <span className="text-purple-400">⚡ Estratégia em Execução:</span>
+              <span>{ULTRABRAIN_PROFILES[ultraBrainMode].name}</span>
+              <span className="text-[10px] font-mono text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20 font-semibold">
+                Potência de Atração: {ULTRABRAIN_PROFILES[ultraBrainMode].followerAttractionPower}%
+              </span>
+            </div>
+            <p className="text-[11.5px] text-[var(--muted)]">
+              {ULTRABRAIN_PROFILES[ultraBrainMode].strategyText}
+            </p>
+          </div>
+
+          <div className="shrink-0 flex items-center gap-2 w-full sm:w-auto">
+            {activeAccount && (
+              <button
+                type="button"
+                onClick={() => {
+                  setCommentTargetAccount(activeAccount);
+                  setCommentModalOpen(true);
+                }}
+                className="btn btn-sm btn-primary bg-purple-600 hover:bg-purple-500 text-white font-[700] shadow-md shadow-purple-600/30 flex items-center gap-1.5 w-full sm:w-auto justify-center"
+              >
+                <span>💬</span> Testar Comentário Agora
+              </button>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* ============================================================== */}
       {/* 1.8 RIBBON DE PLATAFORMAS & MÉTRICAS (Linear / Vercel Style) */}
       {/* ============================================================== */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 w-full">
@@ -1596,25 +1800,52 @@ export function AntidetectDashboard({ initialAccounts, initialStatus }: Props) {
           <span className="label num">Atualizando em tempo real</span>
         </div>
 
-        <div className="mt-3 space-y-2 max-h-[220px] overflow-y-auto font-mono text-[11.5px]">
+        <div className="mt-3 space-y-2 max-h-[260px] overflow-y-auto font-mono text-[11.5px] pr-1">
           {logs.length === 0 ? (
             <p className="text-[var(--muted)]">Nenhuma atividade registrada ainda. Clique em &quot;Aquecer Contas&quot; para iniciar.</p>
           ) : (
-            logs.map((log) => (
-              <div key={log.id} className="flex items-start gap-2 text-[var(--ink-2)]">
-                <span className="text-[var(--muted)] num shrink-0">
-                  {fmtTime(log.created_at)}
-                </span>
-                <span
-                  className={`font-[600] shrink-0 ${
-                    log.status === "COMPLETED" ? "text-[var(--ok)]" : "text-[var(--warn)]"
-                  }`}
-                >
-                  [{log.action_type.toUpperCase()}]
-                </span>
-                <span className="truncate">{log.detail || log.error_message}</span>
-              </div>
-            ))
+            logs.map((log) => {
+              const isUltraBrain = log.detail?.includes("[ULTRABRAIN") || log.action_type === "AUTO_COMMENT";
+              if (isUltraBrain) {
+                return (
+                  <div
+                    key={log.id}
+                    className="p-2.5 rounded-xl border border-purple-500/40 bg-purple-950/20 shadow-sm flex flex-col gap-1 text-[12px] enter"
+                  >
+                    <div className="flex items-center justify-between text-[11px]">
+                      <div className="flex items-center gap-2">
+                        <span className="text-[var(--muted)] num">{fmtTime(log.created_at)}</span>
+                        <span className="font-bold text-purple-300 flex items-center gap-1">
+                          <span>🧠</span> PENSAMENTO ULTRABRAIN
+                        </span>
+                      </div>
+                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-300 border border-emerald-500/20 font-bold">
+                        ATRAÇÃO DE SEGUIDORES
+                      </span>
+                    </div>
+                    <div className="text-[var(--ink)] font-sans font-medium text-[12px] pl-1 border-l-2 border-purple-500/60 mt-0.5 leading-relaxed">
+                      {log.detail || log.error_message}
+                    </div>
+                  </div>
+                );
+              }
+
+              return (
+                <div key={log.id} className="flex items-start gap-2 text-[var(--ink-2)] py-1 border-b border-[var(--line)]/40 last:border-0">
+                  <span className="text-[var(--muted)] num shrink-0">
+                    {fmtTime(log.created_at)}
+                  </span>
+                  <span
+                    className={`font-[600] shrink-0 ${
+                      log.status === "COMPLETED" ? "text-[var(--ok)]" : "text-[var(--warn)]"
+                    }`}
+                  >
+                    [{log.action_type.toUpperCase()}]
+                  </span>
+                  <span className="truncate">{log.detail || log.error_message}</span>
+                </div>
+              );
+            })
           )}
         </div>
       </section>
@@ -1673,6 +1904,18 @@ export function AntidetectDashboard({ initialAccounts, initialStatus }: Props) {
           >
             <span>🔗</span> Login X (Autorizar via 1-Clique)
           </a>
+
+          <button
+            type="button"
+            className="w-full text-left px-3 py-2 rounded hover:bg-purple-500/15 flex items-center gap-2 transition-colors text-purple-300 font-[700] border-b border-[var(--line)] cursor-pointer"
+            onClick={() => {
+              setCommentTargetAccount(contextMenu.account!);
+              setCommentModalOpen(true);
+              setContextMenu((prev) => ({ ...prev, visible: false }));
+            }}
+          >
+            <span>💬</span> Disparar Comentário Real Agora
+          </button>
 
           <button
             type="button"
@@ -2056,6 +2299,17 @@ export function AntidetectDashboard({ initialAccounts, initialStatus }: Props) {
                   >
                     <span>🧠</span> Abrir Cérebro Cognitivo
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCommentTargetAccount(diagnosticAccount);
+                      setCommentModalOpen(true);
+                      setDiagnosticAccount(null);
+                    }}
+                    className="btn btn-sm btn-glass text-pink-300 border border-pink-500/40 bg-pink-950/30 hover:bg-pink-900/40 font-[700]"
+                  >
+                    <span>💬</span> Disparar Comentário Real
+                  </button>
                 </div>
                 <button
                   type="button"
@@ -2297,6 +2551,176 @@ export function AntidetectDashboard({ initialAccounts, initialStatus }: Props) {
                 </button>
                 <button type="submit" className="btn btn-primary" disabled={busy === "retweet"}>
                   {busy === "retweet" ? "Retweetando..." : "Retuitar Agora!"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ============================================================== */}
+      {/* 8.5. MODAL ULTRABRAIN: DISPARAR COMENTÁRIO REAL DE TESTE       */}
+      {/* ============================================================== */}
+      {commentModalOpen && commentTargetAccount && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/75 backdrop-blur-md overflow-hidden enter">
+          <div className="w-full max-w-[620px] max-h-[calc(100dvh-48px)] flex flex-col bg-[var(--surface)] text-[var(--ink)] border border-[var(--line)] rounded-2xl shadow-2xl overflow-hidden">
+            {/* Topo / Header Fixo */}
+            <div className="p-5 border-b border-[var(--line)] flex items-center justify-between shrink-0">
+              <div className="flex items-center gap-3">
+                <div className="size-11 rounded-2xl bg-purple-500/20 text-purple-400 border border-purple-500/30 flex items-center justify-center font-bold text-[18px]">
+                  💬
+                </div>
+                <div>
+                  <h2 className="text-[17.5px] font-[750] text-[var(--ink)] flex items-center gap-2">
+                    <span>Disparar Comentário Magnético Real</span>
+                    <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-purple-500/15 text-purple-300 border border-purple-500/30 font-bold uppercase">
+                      UltraBrain
+                    </span>
+                  </h2>
+                  <p className="text-[12px] text-[var(--muted)] mt-0.5">
+                    Conta emissora: <strong className="text-[var(--ink)]">@{commentTargetAccount.username}</strong>
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => setCommentModalOpen(false)}
+              >
+                <IconX size={16} />
+              </button>
+            </div>
+
+            {/* Form & Corpo (Scroll Único) */}
+            <form onSubmit={handleExecuteRealComment} className="flex flex-col flex-1 overflow-hidden">
+              <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-4 text-[13px]">
+                {/* Banner de Impacto / Atração de Seguidores */}
+                <div className="p-3.5 rounded-xl border border-purple-500/30 bg-purple-950/20 text-purple-200">
+                  <div className="flex items-center justify-between text-[12px]">
+                    <span className="font-bold flex items-center gap-1.5">
+                      <span>🎯</span> Motor de Atração de Fãs:
+                    </span>
+                    <span className="font-mono text-purple-300 font-bold text-[11px] bg-purple-500/20 px-2 py-0.5 rounded border border-purple-500/40">
+                      MODO {ULTRABRAIN_PROFILES[ultraBrainMode].name.toUpperCase()}
+                    </span>
+                  </div>
+                  <p className="text-[11.5px] text-purple-300/80 mt-1 leading-relaxed">
+                    Comentar posts no momento em que são publicados é o método número 1 para fazer pessoas visitarem e seguirem seu perfil instantaneamente.
+                  </p>
+                </div>
+
+                {/* Seletor de Categoria Rápida do Comentário */}
+                <div>
+                  <label className="label text-[12px] font-bold text-[var(--ink)]">
+                    Estilo Psicológico do Comentário:
+                  </label>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-1.5">
+                    {[
+                      { key: "provocative", label: "Provocativo 🔥", hint: "Para o feed" },
+                      { key: "profileTeasers", label: "Teaser de Perfil 👀", hint: "+ Conversão" },
+                      { key: "hearts", label: "Corações ❤️", hint: "Zero risco" },
+                      { key: "questions", label: "Pergunta 💬", hint: "Gera debate" },
+                    ].map((cat) => {
+                      const isSel = commentCategory === cat.key;
+                      return (
+                        <button
+                          key={cat.key}
+                          type="button"
+                          onClick={() => {
+                            setCommentCategory(cat.key as any);
+                            const list = (NICHE_HOT_COMMENTS as any)[cat.key] || [];
+                            if (list.length > 0) {
+                              const rand = list[Math.floor(Math.random() * list.length)];
+                              setCommentInputText(rand);
+                            }
+                          }}
+                          className={`p-2.5 rounded-xl border text-left transition-all ${
+                            isSel
+                              ? "border-purple-500/60 bg-purple-500/15 text-purple-200 shadow-sm shadow-purple-500/20 font-bold"
+                              : "border-[var(--line)] bg-[var(--sunken)]/60 text-[var(--muted)] hover:text-[var(--ink)]"
+                          }`}
+                        >
+                          <div className="text-[12px]">{cat.label}</div>
+                          <div className="text-[10px] text-[var(--muted)] mt-0.5">{cat.hint}</div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Texto do Comentário com botão de Sortear Outro */}
+                <div>
+                  <div className="flex items-center justify-between">
+                    <label className="label text-[12px] font-bold text-[var(--ink)]" htmlFor="comment-text">
+                      Texto da Resposta / Comentário *
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const list = (NICHE_HOT_COMMENTS as any)[commentCategory] || NICHE_HOT_COMMENTS.provocative;
+                        const rand = list[Math.floor(Math.random() * list.length)];
+                        setCommentInputText(rand);
+                      }}
+                      className="text-[11px] text-purple-400 hover:text-purple-300 font-semibold flex items-center gap-1"
+                    >
+                      <span>🎲</span> Sortear Outra Frase
+                    </button>
+                  </div>
+                  <textarea
+                    id="comment-text"
+                    className="input mt-1.5 min-h-[90px] font-sans resize-none"
+                    placeholder="Digite ou escolha o comentário sedutor..."
+                    value={commentInputText}
+                    onChange={(e) => setCommentInputText(e.target.value)}
+                    required
+                  />
+                  <div className="text-[11px] text-[var(--muted)] mt-1 flex items-center justify-between">
+                    <span>O UltraBrain usa rotação contínua para nunca repetir o mesmo texto em sequência.</span>
+                    <span className="font-mono">{commentInputText.length}/280</span>
+                  </div>
+                </div>
+
+                {/* Tweet Alvo Opcional */}
+                <div>
+                  <label className="label text-[12px] font-bold text-[var(--ink)]" htmlFor="comment-url">
+                    URL ou ID do Tweet Alvo (Opcional)
+                  </label>
+                  <input
+                    id="comment-url"
+                    className="input mt-1 text-[12.5px] font-mono"
+                    placeholder="https://x.com/.../status/1892837465... (deixe em branco para o bot caçar tweet em alta no nicho)"
+                    value={targetTweetCommentUrl}
+                    onChange={(e) => setTargetTweetCommentUrl(e.target.value)}
+                  />
+                  <p className="text-[11px] text-[var(--muted)] mt-1">
+                    Se deixar em branco, o UltraBrain identificará instantaneamente uma postagem viral do Nicho Hot com centenas de likes e responderá no topo.
+                  </p>
+                </div>
+              </div>
+
+              {/* Rodapé Fixo */}
+              <div className="p-4 border-t border-[var(--line)] bg-[var(--surface)] flex items-center justify-between gap-2 shrink-0">
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => setCommentModalOpen(false)}
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="btn btn-primary bg-purple-600 hover:bg-purple-500 text-white font-[700] shadow-md shadow-purple-600/30 flex items-center gap-1.5"
+                  disabled={busy === "comment" || !commentInputText.trim()}
+                >
+                  {busy === "comment" ? (
+                    <>
+                      <span className="animate-spin">⏳</span> Disparando Comentário...
+                    </>
+                  ) : (
+                    <>
+                      <span>💬</span> Disparar Comentário Magnético Agora!
+                    </>
+                  )}
                 </button>
               </div>
             </form>

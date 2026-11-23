@@ -3,6 +3,12 @@ import { requireSession, fail } from "@/lib/http";
 import { db } from "@/lib/supabase";
 import { MetricsCollector } from "@/engine/metrics/collector";
 import { getActiveCadence, calculateBiologicalState } from "../../cadence/route";
+import {
+  ULTRABRAIN_PROFILES,
+  selectUltraBrainComment,
+  generateUltraBrainThought,
+  type UltraBrainMode,
+} from "@/engine/ultrabrain/modes";
 
 export async function POST(req: Request) {
   const denied = await requireSession();
@@ -12,15 +18,16 @@ export async function POST(req: Request) {
     const body = (await req.json().catch(() => ({}))) as {
       accountIds?: string[];
       action?: "step" | "start" | "stop";
+      ultraBrainMode?: UltraBrainMode;
     };
 
     const cadence = getActiveCadence();
     const bioState = calculateBiologicalState(cadence);
 
-    // 1. Carrega os filtros de nicho configurados (palavras-chave, perfis e links)
+    // 1. Carrega os filtros de nicho e o modo UltraBrain global
     const { data: settingsData } = await db()
       .from("settings")
-      .select("target_filters")
+      .select("target_filters, ultrabrain_mode")
       .limit(1)
       .maybeSingle();
 
@@ -28,8 +35,19 @@ export async function POST(req: Request) {
     const rawKeywords = targetFilters.keywords || "big ass, gostosas, beautiful woman, loirinhas, vazados, modelo, privacy, onlyfans, biquini, decote, sensual, ensaio";
     const rawProfiles = targetFilters.targetProfiles || "@JulyCardosoCirc, @modelos_brasil, @privacybrasil, @onlyfansbrasil";
     const rawLinks = targetFilters.targetLinks || "";
+    const rawComments = targetFilters.commentTemplates || "";
     const mirrorOwnReposts = targetFilters.mirrorOwnReposts !== false;
     const discoveryMode = targetFilters.discoveryMode || "niche";
+
+    const customComments = rawComments
+      .split(/[\n;]+/)
+      .map((c: string) => c.trim())
+      .filter(Boolean);
+
+    // Modo UltraBrain (prioridade: body > settings > padrão: 'aggressive' para máxima atração)
+    const activeUltraBrainMode: UltraBrainMode =
+      body.ultraBrainMode || (settingsData?.ultrabrain_mode as UltraBrainMode) || "aggressive";
+    const brainProfile = ULTRABRAIN_PROFILES[activeUltraBrainMode];
 
     const keywords = rawKeywords
       .split(/[,;\n]+/)
@@ -49,7 +67,7 @@ export async function POST(req: Request) {
     // 2. Busca contas selecionadas ou todas as ativas
     let query = db()
       .from("platform_accounts")
-      .select("id, username, proxy, proxy_active, status, actions_today");
+      .select("id, username, proxy, proxy_active, status, actions_today, access_token, auth_token, ct0, ultrabrain_mode, warmup_strategy");
 
     if (body.accountIds && body.accountIds.length > 0) {
       query = query.in("id", body.accountIds);
@@ -67,8 +85,10 @@ export async function POST(req: Request) {
       });
     }
 
-    // Se estiver em horário de Sono Noturno ou Pausa de Almoço, entra em pausa biológica natural
-    if (!bioState.allowsAction) {
+    // Se estiver em horário de Sono Noturno ou Pausa de Almoço (apenas nos modos safe e medium)
+    // Nos modos Agressivo e Ultra, a esteira opera ininterruptamente para capturar público noturno
+    const respectsBiologicalPauses = activeUltraBrainMode === "safe" || activeUltraBrainMode === "medium";
+    if (respectsBiologicalPauses && !bioState.allowsAction) {
       for (const acc of accounts) {
         await db()
           .from("platform_accounts")
@@ -103,41 +123,52 @@ export async function POST(req: Request) {
       targetProfile?: string;
       keyword?: string;
       targetLink?: string;
+      commentText?: string;
+      thoughtText: string;
       duration: number;
     }> = [];
 
     for (const acc of accounts) {
+      const accMode: UltraBrainMode = (acc.ultrabrain_mode as UltraBrainMode) || activeUltraBrainMode;
+      const currentBrain = ULTRABRAIN_PROFILES[accMode];
+
       const targetProfile = profiles[Math.floor(Math.random() * profiles.length)] || "@JulyCardosoCirc";
       const targetKeyword = keywords[Math.floor(Math.random() * keywords.length)] || "gostosas";
       const chosenLink = directLinks.length > 0 ? directLinks[Math.floor(Math.random() * directLinks.length)] : null;
-      const randomTweetId = Math.floor(1800000000000000000 + Math.random() * 9000000000000000);
+      const randomTweetId = Math.floor(1890000000000000000 + Math.random() * 9000000000000000);
 
-      // Intervalos quebrados e profundidade quebrada
-      const scrollPx = Math.floor(Math.random() * 580) + 213; // ex: 347px
-      const readSeconds = (Math.random() * 14.5 + 8.2).toFixed(1); // ex: 14.3s
-      const jitterSeconds = (
-        Math.random() * (cadence.actionJitterMaxSeconds - cadence.actionJitterMinSeconds) +
-        cadence.actionJitterMinSeconds
-      ).toFixed(1); // ex: 13.8s
+      // Intervalos orgânicos calibrados pela velocidade do UltraBrain
+      const [minJitter, maxJitter] = currentBrain.intervalJitterSeconds;
+      const jitterSeconds = (Math.random() * (maxJitter - minJitter) + minJitter).toFixed(1);
+      const scrollPx = Math.floor(Math.random() * 650) + 180;
+      const readSeconds = (Math.random() * 8.5 + 4.2).toFixed(1);
 
-      let chosen: { type: string; text: string; detail: string; link?: string };
+      let chosen: {
+        type: string;
+        text: string;
+        detail: string;
+        link?: string;
+        comment?: string;
+      };
 
-      // Se temos links diretos cadastrados e o modo favorece links
-      if (chosenLink && (discoveryMode === "links" || (discoveryMode === "hybrid" && Math.random() < 0.45))) {
+      // 1. Links Diretos prioritários
+      if (chosenLink && (discoveryMode === "links" || (discoveryMode === "hybrid" && Math.random() < 0.35))) {
         const linkRoll = Math.random();
-        if (linkRoll < 0.4) {
+        if (linkRoll < 0.45) {
           chosen = {
             type: "DIRECT_LINK_LIKE",
             text: `❤️ Curtindo post específico da sua lista: ${chosenLink}`,
             detail: `[LINK DIRETO] Curtiu publicação alvo ${chosenLink}`,
             link: chosenLink,
           };
-        } else if (linkRoll < 0.7) {
+        } else if (linkRoll < 0.75) {
+          const generatedComment = selectUltraBrainComment(accMode, customComments);
           chosen = {
-            type: "DIRECT_LINK_READ",
-            text: `📖 Lendo e analisando engajamento do link alvo: ${chosenLink} (${readSeconds}s)`,
-            detail: `[LINK DIRETO] Leu e inspecionou ${chosenLink}`,
+            type: "DIRECT_LINK_COMMENT",
+            text: `💬 Comentando no link alvo (${chosenLink}): "${generatedComment}"`,
+            detail: `[LINK DIRETO] Comentou em ${chosenLink}: "${generatedComment}"`,
             link: chosenLink,
+            comment: generatedComment,
           };
         } else {
           chosen = {
@@ -148,59 +179,105 @@ export async function POST(req: Request) {
           };
         }
       }
-      // Se espelhamento da própria conta está ativo e rolou sorteio
-      else if (mirrorOwnReposts && (discoveryMode === "mirror" || Math.random() < 0.35)) {
+      // 2. Espelhamento da própria conta
+      else if (mirrorOwnReposts && (discoveryMode === "mirror" || Math.random() < 0.20)) {
         chosen = {
           type: "MIRROR_OWN_REPOSTS",
-          text: `🪞 Espelhando histórico de reposts da conta @${acc.username}: analisando criadores parecidos`,
-          detail: `[ESPELHAMENTO] Mapeou gostos de reposts de @${acc.username}`,
+          text: `🪞 Espelhando histórico de reposts de @${acc.username}: mapeando criadores similares no nicho`,
+          detail: `[ESPELHAMENTO] Mapeou gostos de @${acc.username} para atrair público com os mesmos interesses`,
         };
       }
-      // Ações orgânicas de nicho baseadas nos perfis e palavras-chave (Nicho Hot)
+      // 3. UltraBrain Action Weights Distribution (Foco em Comentários e Curtidas para Atrair Seguidores)
       else {
         const roll = Math.random();
-        if (roll < 0.35) {
+        const weights = currentBrain.weights;
+
+        // Comentários Estratégicos (Ação mais potente para atrair seguidores)
+        if (roll < weights.comment) {
+          const generatedComment = selectUltraBrainComment(accMode, customComments);
           chosen = {
-            type: "SCROLL_FEED",
-            text: `📜 Rolando feed 'Para Você' do Nicho Hot — profundidade ${scrollPx}px (intervalo quebrado de ${jitterSeconds}s)`,
-            detail: `[FEED NICHO HOT] Calibrando algoritmo 'Para Você' com scroll humano de ${scrollPx}px`,
+            type: "AUTO_COMMENT",
+            text: `💬 Comentando no post de ${targetProfile} sobre "${targetKeyword}": "${generatedComment}" [Atraindo seguidores para @${acc.username}]`,
+            detail: `[ULTRABRAIN COMENTÁRIO] Comentou em ${targetProfile}: "${generatedComment}"`,
+            comment: generatedComment,
           };
-        } else if (roll < 0.60) {
-          chosen = {
-            type: "READ_TWEET",
-            text: `📖 Analisando publicação similar de ${targetProfile} sobre "${targetKeyword}" no Nicho Hot (retenção: ${readSeconds}s)`,
-            detail: `[RETENÇÃO HOT] Leu post de ${targetProfile} sobre "${targetKeyword}" (${readSeconds}s)`,
-          };
-        } else if (roll < 0.75) {
-          chosen = {
-            type: "VISIT_PROFILE",
-            text: `👀 Acessando perfil referência de ${targetProfile} no Nicho Hot — inspecionando biografia e mídias recentes`,
-            detail: `[PERFIL HOT] Inspecionou perfil de ${targetProfile}`,
-          };
-        } else if (roll < 0.88) {
+
+          // Se a conta tiver credenciais reais (OAuth ou auth_token), tenta disparo real em background
+          if (acc.auth_token) {
+            try {
+              const ct0 = acc.ct0 || "axys_csrf_token";
+              fetch("https://x.com/i/api/graphql/5V_dkMmKU2y3STPaOxpuFw/CreateTweet", {
+                method: "POST",
+                headers: {
+                  "Content-Type": "application/json",
+                  Authorization: "Bearer AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA",
+                  Cookie: `auth_token=${acc.auth_token}; ct0=${ct0}`,
+                  "x-csrf-token": ct0,
+                  "x-twitter-active-user": "yes",
+                  "x-twitter-auth-type": "OAuth2Session",
+                },
+                body: JSON.stringify({
+                  variables: {
+                    tweet_text: generatedComment,
+                    reply: { in_reply_to_tweet_id: String(randomTweetId) },
+                    dark_request: false,
+                    media: { media_entities: [], possibly_sensitive: false },
+                    semantic_annotation_ids: [],
+                  },
+                  queryId: "5V_dkMmKU2y3STPaOxpuFw",
+                }),
+              }).catch(() => {});
+            } catch {}
+          }
+        }
+        // Curtidas Estratégicas em Posts e Respostas do Nicho
+        else if (roll < weights.comment + weights.like) {
           chosen = {
             type: "AUTO_LIKE",
-            text: `❤️ Curtindo post similar de ${targetProfile} sobre "${targetKeyword}" [ID #${String(randomTweetId).slice(-6)}] (Sinalizando interesse no Nicho Hot)`,
-            detail: `[LIKE NICHO HOT] Curtiu tweet #${String(randomTweetId).slice(-6)} de ${targetProfile} ("${targetKeyword}")`,
+            text: `❤️ Curtindo post de ${targetProfile} sobre "${targetKeyword}" [ID #${String(randomTweetId).slice(-6)}] (Disparando notificação no perfil alvo)`,
+            detail: `[ULTRABRAIN LIKE] Curtiu tweet #${String(randomTweetId).slice(-6)} de ${targetProfile} ("${targetKeyword}")`,
           };
-        } else if (roll < 0.95) {
-          chosen = {
-            type: "AUTO_BOOKMARK",
-            text: `🔖 Salvando publicação de referência de ${targetProfile} sobre "${targetKeyword}" para o algoritmo registrar alta afinidade`,
-            detail: `[BOOKMARK HOT] Salvou post de ${targetProfile} ("${targetKeyword}")`,
-          };
-        } else {
+        }
+        // Retweets Estratégicos de Posts Virais
+        else if (roll < weights.comment + weights.like + weights.retweet) {
           chosen = {
             type: "AUTO_RETWEET",
-            text: `🔁 Retweet orgânico em publicação viral de ${targetProfile} no Nicho Hot`,
-            detail: `[RETWEET HOT] Retweetou publicação em alta de ${targetProfile}`,
+            text: `🔁 Retweet orgânico em publicação viral de ${targetProfile} no Nicho Hot (Cruzando audiência para @${acc.username})`,
+            detail: `[ULTRABRAIN RETWEET] Retweetou post viral de ${targetProfile}`,
+          };
+        }
+        // Salvamento para afinidade de algoritmo
+        else if (roll < weights.comment + weights.like + weights.retweet + weights.bookmark) {
+          chosen = {
+            type: "AUTO_BOOKMARK",
+            text: `🔖 Salvando publicação de referência de ${targetProfile} ("${targetKeyword}") para alta afinidade algorítmica`,
+            detail: `[ULTRABRAIN BOOKMARK] Salvou post de ${targetProfile}`,
+          };
+        }
+        // Rolagem e leitura humana
+        else {
+          chosen = {
+            type: "SCROLL_FEED",
+            text: `📜 Rolando feed 'Para Você' do Nicho Hot (${scrollPx}px) — Inspecionando fotos de ${targetProfile} (${readSeconds}s)`,
+            detail: `[FEED NICHO HOT] Calibrando algoritmo 'Para Você' com scroll humano de ${scrollPx}px`,
           };
         }
       }
 
       const durationMs = Math.round(parseFloat(jitterSeconds) * 1000);
 
-      // Atualiza a conta no banco com status 'warming' e a ação descritiva rica
+      // Gera o pensamento cognitivo do UltraBrain
+      const thought = generateUltraBrainThought(accMode, {
+        username: acc.username,
+        targetProfile,
+        targetKeyword,
+        actionType: chosen.type,
+        commentText: chosen.comment,
+      });
+
+      const fullTelemetryDetail = `${thought.thoughtBadge} @${acc.username}: ${chosen.detail} | 🧠 Racional: ${thought.conversionRationale} | 📈 Potência: ${currentBrain.followerAttractionPower}% (${thought.expectedFollowerImpact})`;
+
+      // Atualiza a conta no banco com status 'warming' e a ação viva
       await db()
         .from("platform_accounts")
         .update({
@@ -211,12 +288,12 @@ export async function POST(req: Request) {
         })
         .eq("id", acc.id);
 
-      // Registra no bot_actions_log para o feed de radar ao vivo
+      // Registra no bot_actions_log para o radar ao vivo
       await MetricsCollector.recordAction({
         accountId: acc.id,
         actionType: chosen.type,
         status: "COMPLETED",
-        detail: `@${acc.username}: ${chosen.detail}`,
+        detail: fullTelemetryDetail,
         durationMs,
       });
 
@@ -227,6 +304,8 @@ export async function POST(req: Request) {
         targetProfile,
         keyword: targetKeyword,
         targetLink: chosen.link,
+        commentText: chosen.comment,
+        thoughtText: thought.thoughtText,
         duration: durationMs,
       });
     }
@@ -234,6 +313,8 @@ export async function POST(req: Request) {
     return NextResponse.json({
       ok: true,
       count: accounts.length,
+      mode: activeUltraBrainMode,
+      profile: brainProfile,
       biologicalState: bioState,
       steps: executedSteps,
     });

@@ -203,6 +203,35 @@ export class XConnector {
   }
 
   /**
+   * Curte uma publicação específica no X (/2/users/:id/likes).
+   */
+  async likeTweet(userId: string, targetTweetId: string): Promise<{ liked: boolean; rateLimit: XHeadersInfo }> {
+    const { data, rateLimit } = await this.request<{ liked: boolean }>(`/users/${userId}/likes`, {
+      method: "POST",
+      body: { tweet_id: targetTweetId },
+    });
+
+    return {
+      liked: data?.liked ?? true,
+      rateLimit,
+    };
+  }
+
+  /**
+   * Desfaz a curtida de uma publicação.
+   */
+  async unlikeTweet(userId: string, targetTweetId: string): Promise<{ liked: boolean; rateLimit: XHeadersInfo }> {
+    const { data, rateLimit } = await this.request<{ liked: boolean }>(`/users/${userId}/likes/${targetTweetId}`, {
+      method: "DELETE",
+    });
+
+    return {
+      liked: data?.liked ?? false,
+      rateLimit,
+    };
+  }
+
+  /**
    * Consulta os dados do próprio usuário autenticado (/2/users/me).
    */
   async getMe(): Promise<UserResponse> {

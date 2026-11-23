@@ -40,6 +40,7 @@ export interface PlatformAccount {
   two_factor_secret?: string | null;
   session_cookies?: string | null;
   warmup_strategy?: 'following' | 'hot_niche' | 'hybrid' | null;
+  ultrabrain_mode?: 'safe' | 'medium' | 'aggressive' | 'ultra_aggressive' | null;
   status?: string;
   current_action?: string | null;
   actions_today?: number;

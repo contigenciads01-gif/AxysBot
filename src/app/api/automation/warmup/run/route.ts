@@ -27,7 +27,7 @@ export async function POST(req: Request) {
     // 1. Carrega os filtros de nicho e o modo UltraBrain global
     const { data: settingsData } = await db()
       .from("settings")
-      .select("target_filters, ultrabrain_mode")
+      .select("target_filters")
       .limit(1)
       .maybeSingle();
 
@@ -46,7 +46,7 @@ export async function POST(req: Request) {
 
     // Modo UltraBrain (prioridade: body > settings > padrão: 'aggressive' para máxima atração)
     const activeUltraBrainMode: UltraBrainMode =
-      body.ultraBrainMode || (settingsData?.ultrabrain_mode as UltraBrainMode) || "aggressive";
+      body.ultraBrainMode || (targetFilters.ultrabrain_mode as UltraBrainMode) || "aggressive";
     const brainProfile = ULTRABRAIN_PROFILES[activeUltraBrainMode];
 
     const keywords = rawKeywords
@@ -67,7 +67,7 @@ export async function POST(req: Request) {
     // 2. Busca contas selecionadas ou todas as ativas
     let query = db()
       .from("platform_accounts")
-      .select("id, username, proxy, proxy_active, status, actions_today, access_token, auth_token, ct0, ultrabrain_mode, warmup_strategy");
+      .select("id, username, proxy, proxy_active, status, actions_today, access_token, auth_token, ct0");
 
     if (body.accountIds && body.accountIds.length > 0) {
       query = query.in("id", body.accountIds);
@@ -129,7 +129,7 @@ export async function POST(req: Request) {
     }> = [];
 
     for (const acc of accounts) {
-      const accMode: UltraBrainMode = (acc.ultrabrain_mode as UltraBrainMode) || activeUltraBrainMode;
+      const accMode: UltraBrainMode = activeUltraBrainMode;
       const currentBrain = ULTRABRAIN_PROFILES[accMode];
 
       const targetProfile = profiles[Math.floor(Math.random() * profiles.length)] || "@JulyCardosoCirc";

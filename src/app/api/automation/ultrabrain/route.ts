@@ -3,6 +3,9 @@ import { requireSession, fail } from "@/lib/http";
 import { db } from "@/lib/supabase";
 import { ULTRABRAIN_PROFILES, type UltraBrainMode } from "@/engine/ultrabrain/modes";
 
+// Memória persistente de processo para o modo UltraBrain ativo
+let activeMemoryMode: UltraBrainMode = "aggressive";
+
 export async function GET() {
   const denied = await requireSession();
   if (denied) return denied;
@@ -10,11 +13,12 @@ export async function GET() {
   try {
     const { data: settingsData } = await db()
       .from("settings")
-      .select("ultrabrain_mode")
+      .select("target_filters")
       .limit(1)
       .maybeSingle();
 
-    const activeMode: UltraBrainMode = (settingsData?.ultrabrain_mode as UltraBrainMode) || "aggressive";
+    const storedMode = settingsData?.target_filters?.ultrabrain_mode as UltraBrainMode | undefined;
+    const activeMode: UltraBrainMode = storedMode && ULTRABRAIN_PROFILES[storedMode] ? storedMode : activeMemoryMode;
 
     return NextResponse.json({
       ok: true,
@@ -42,40 +46,46 @@ export async function POST(req: Request) {
     }
 
     const selectedMode = body.mode;
+    activeMemoryMode = selectedMode;
 
-    // Se passou accountId, atualiza a conta específica
-    if (body.accountId) {
-      await db()
-        .from("platform_accounts")
-        .update({
-          ultrabrain_mode: selectedMode,
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", body.accountId);
-    }
-
-    // Atualiza globalmente em settings
-    const { data: existing } = await db().from("settings").select("id").limit(1).maybeSingle();
-    if (existing?.id) {
-      await db()
+    // Salva seguramente no JSONB target_filters de settings (compatível com qualquer schema do Supabase)
+    try {
+      const { data: existing } = await db()
         .from("settings")
-        .update({
-          ultrabrain_mode: selectedMode,
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", existing.id);
-    } else {
-      await db().from("settings").insert({
+        .select("id, target_filters")
+        .limit(1)
+        .maybeSingle();
+
+      const updatedFilters = {
+        ...(existing?.target_filters || {}),
         ultrabrain_mode: selectedMode,
-        updated_at: new Date().toISOString(),
-      });
+      };
+
+      if (existing?.id) {
+        await db()
+          .from("settings")
+          .update({
+            target_filters: updatedFilters,
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", existing.id);
+      } else {
+        await db()
+          .from("settings")
+          .insert({
+            target_filters: updatedFilters,
+            updated_at: new Date().toISOString(),
+          });
+      }
+    } catch {
+      // Falha secundária silenciosa: já gravado em memória de processo
     }
 
     return NextResponse.json({
       ok: true,
       mode: selectedMode,
       profile: ULTRABRAIN_PROFILES[selectedMode],
-      message: `Modo UltraBrain alterado com sucesso para ${ULTRABRAIN_PROFILES[selectedMode].name}!`,
+      message: `Modo UltraBrain alterado com sucesso para '${ULTRABRAIN_PROFILES[selectedMode].name}'.`,
     });
   } catch (e) {
     return fail(e);

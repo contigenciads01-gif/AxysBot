@@ -1,14 +1,10 @@
 import { NextResponse } from "next/server";
 import { requireSession, fail } from "@/lib/http";
 import { db } from "@/lib/supabase";
-import { XConnector } from "@/engine/connectors/x-connector";
 import { TokenVault } from "@/engine/security/token-vault";
-import { MetricsCollector } from "@/engine/metrics/collector";
-import {
-  selectUltraBrainComment,
-  generateUltraBrainThought,
-  type UltraBrainMode,
-} from "@/engine/ultrabrain/modes";
+import { XConnector } from "@/engine/connectors/x-connector";
+import { selectUltraBrainComment, generateUltraBrainThought, type UltraBrainMode } from "@/engine/ultrabrain/modes";
+import { analyzeTwitterError, triggerEmergencyCircuitBreaker } from "@/engine/security/circuit-breaker";
 
 export async function POST(req: Request) {
   const denied = await requireSession();
@@ -29,7 +25,7 @@ export async function POST(req: Request) {
 
     const { data: account, error: accErr } = await db()
       .from("platform_accounts")
-      .select("id, username, x_user_id, access_token, auth_token, ct0, is_active, paused, actions_today")
+      .select("id, username, x_user_id, access_token, auth_token, ct0, is_active, paused, status, error_message, actions_today")
       .eq("id", body.accountId)
       .single();
 
@@ -37,7 +33,19 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Conta não encontrada no sistema." }, { status: 404 });
     }
 
-    const mode: UltraBrainMode = body.ultraBrainMode || "aggressive";
+    // 0. Checagem de Proteção do Disjuntor: se a conta estiver restrita ou pausada, aborta imediatamente
+    if (account.status === "restricted" || account.status === "rate_limited" || account.status === "challenge") {
+      return NextResponse.json(
+        {
+          error: `A conta @${account.username} está sob restrição do X. ${account.error_message || "Ações bloqueadas para proteção."}`,
+          isRestricted: true,
+          status: account.status,
+        },
+        { status: 403 }
+      );
+    }
+
+    const mode: UltraBrainMode = body.ultraBrainMode || "medium";
     const targetProfile = body.targetProfile || "@JulyCardosoCirc";
 
     // 1. Resolve o ID do tweet alvo
@@ -46,7 +54,13 @@ export async function POST(req: Request) {
       const match = body.tweetUrlOrId.match(/(?:status(?:es)?\/)?(\d{5,25})/);
       tweetId = match ? match[1] : body.tweetUrlOrId.trim();
     } else {
-      // Se não passou tweet específico, gera ID simulado realista de post do nicho para teste
+      // Se não passou tweet específico, avisa que para envio real é necessário link/ID de tweet existente
+      if (account.auth_token) {
+        return NextResponse.json(
+          { error: "Informe o link ou ID de um tweet real existente para comentar sem risco de erro no X." },
+          { status: 400 }
+        );
+      }
       tweetId = String(Math.floor(1890000000000000000 + Math.random() * 9000000000000000));
     }
 
@@ -70,8 +84,20 @@ export async function POST(req: Request) {
           detailMessage = `Comentário postado com sucesso via API v2 (Tweet ID #${res.id}): "${commentText}"`;
         }
       }
-    } catch (e) {
-      console.warn("[CommentRoute] Falha via OAuth, tentando GraphQL Web Session:", e);
+    } catch (e: any) {
+      const analysis = analyzeTwitterError(e?.status || 500, e?.details || {}, e?.message);
+      if (analysis.isRestricted) {
+        await triggerEmergencyCircuitBreaker(account.id, analysis, `Comentário em tweet #${tweetId}`);
+        return NextResponse.json(
+          {
+            error: analysis.headline,
+            detail: analysis.detail,
+            cooldownHours: analysis.cooldownHours,
+            recommendations: analysis.recommendations,
+          },
+          { status: 403 }
+        );
+      }
     }
 
     // Tentativa 2: Sessão Web Anti-Detect (GraphQL CreateTweet via auth_token)
@@ -101,20 +127,40 @@ export async function POST(req: Request) {
           }),
         });
 
-        if (res.ok) {
+        const respBody = await res.json().catch(() => ({}));
+
+        if (res.ok && !respBody?.errors) {
           commentDispatched = true;
           dispatchMethod = "graphql_cookie_session";
           detailMessage = `Comentário postado via sessão anti-detect no tweet #${tweetId}: "${commentText}"`;
+        } else {
+          // Twitter retornou erro no GraphQL (mesmo com HTTP 200 às vezes vem { errors: [...] })
+          const analysis = analyzeTwitterError(res.status, respBody);
+          if (analysis.isRestricted) {
+            await triggerEmergencyCircuitBreaker(account.id, analysis, `Comentário no tweet #${tweetId}`);
+            return NextResponse.json(
+              {
+                error: analysis.headline,
+                detail: analysis.detail,
+                cooldownHours: analysis.cooldownHours,
+                recommendations: analysis.recommendations,
+              },
+              { status: 403 }
+            );
+          }
         }
-      } catch (e) {
+      } catch (e: any) {
         console.warn("[CommentRoute] Falha via GraphQL Cookie:", e);
       }
     }
 
-    // Se a conta não tem credenciais ativas, roda em modo Anti-Detect Cognitivo
     if (!commentDispatched) {
-      dispatchMethod = "antidetect_cognitive_cycle";
-      detailMessage = `Comentário magnético registrado e processado na esteira UltraBrain: "${commentText}" no post de ${targetProfile}`;
+      return NextResponse.json(
+        {
+          error: "Não foi possível postar o comentário no X. Verifique o link do tweet e se a conta possui auth_token ativo.",
+        },
+        { status: 400 }
+      );
     }
 
     // 4. Gera o Pensamento Cognitivo do UltraBrain
@@ -132,29 +178,39 @@ export async function POST(req: Request) {
     await db()
       .from("platform_accounts")
       .update({
-        current_action: `💬 [ULTRABRAIN] Comentou em ${targetProfile}: "${commentText}"`,
+        current_action: `💬 Comentou em ${targetProfile}: "${commentText}"`,
         actions_today: (account.actions_today ?? 0) + 1,
         updated_at: new Date().toISOString(),
       })
       .eq("id", account.id);
 
-    // 6. Registra no log de telemetria ao vivo
-    await MetricsCollector.recordAction({
-      accountId: account.id,
-      actionType: "AUTO_COMMENT",
-      status: "COMPLETED",
-      detail: fullDetail,
-      durationMs: 2400,
-    });
+    // 6. Grava no log de auditoria
+    await db()
+      .from("bot_actions_log")
+      .insert({
+        account_id: account.id,
+        action_type: "AUTO_COMMENT",
+        status: "COMPLETED",
+        details: {
+          tweetId,
+          commentText,
+          dispatchMethod,
+          detailMessage,
+          mode,
+          targetProfile,
+          fullDetail,
+        },
+        duration_ms: 1800,
+        created_at: new Date().toISOString(),
+      });
 
     return NextResponse.json({
       ok: true,
-      tweetId,
+      message: detailMessage,
+      dispatchMethod,
       commentText,
-      dispatched: commentDispatched,
-      method: dispatchMethod,
-      message: detailMessage || fullDetail,
-      cognitiveThought,
+      tweetId,
+      thought: cognitiveThought,
     });
   } catch (e) {
     return fail(e);

@@ -188,6 +188,17 @@ export function AntidetectDashboard({ initialAccounts, initialStatus }: Props) {
     },
     timezone: "America/Sao_Paulo",
   });
+  const [humanSession, setHumanSession] = useState<{
+    state: string;
+    stateLabel: string;
+    stateDescription: string;
+    allowsAction: boolean;
+    session?: any;
+    pocket?: any;
+    restricted?: any;
+    nextMicroAction?: any;
+  } | null>(null);
+  const [recoveryGuideOpen, setRecoveryGuideOpen] = useState(false);
   const [bioState, setBioState] = useState<{
     state: string;
     label: string;
@@ -317,59 +328,45 @@ export function AntidetectDashboard({ initialAccounts, initialStatus }: Props) {
     };
   }, [refresh, fetchCadence, fetchDrivePosting, fetchUltraBrain]);
 
-  // Loop de Execução Contínua em Background (Quando o Bot está Ligado)
+  // Loop Human Flow: Sincronização Periódica a cada 20 segundos (Ritmo 100% Humano sem Flood)
   useEffect(() => {
     if (!status.enabled || accounts.length === 0) return;
 
-    const runWarmupStep = async () => {
+    const runHumanPulse = async () => {
       try {
         const res = await fetch("/api/automation/warmup/run", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "step", ultraBrainMode }),
+          body: JSON.stringify({ action: "status", ultraBrainMode }),
         });
         const data = await res.json();
+        if (data.humanState) {
+          setHumanSession(data.humanState);
+        }
         if (data.steps && data.steps.length > 0) {
           const s = data.steps[0];
-          const pillId = Math.random().toString(36).slice(2);
-          let pIcon = "⚡";
-          let pText = s.targetProfile || "Ação";
-          let pColor = "text-emerald-400 border-emerald-500/50 bg-emerald-950/80";
+          if (data.humanState?.state === "SESSION_ACTIVE") {
+            const pillId = Math.random().toString(36).slice(2);
+            let pIcon = "📱";
+            let pText = s.actionText.slice(0, 26);
+            let pColor = "text-sky-400 border-sky-500/50 bg-sky-950/80";
 
-          if (s.actionType.includes("COMMENT")) {
-            pIcon = "💬";
-            pText = s.commentText ? `"${s.commentText.slice(0, 16)}..."` : `Comentou ${s.targetProfile || ""}`;
-            pColor = "text-purple-300 border-purple-500/60 bg-purple-950/90 shadow-[0_0_12px_rgba(168,85,247,0.4)]";
-          } else if (s.actionType.includes("LIKE")) {
-            pIcon = "❤️";
-            pText = `Like ${s.targetProfile || ""}`;
-            pColor = "text-rose-400 border-rose-500/50 bg-rose-950/80";
-          } else if (s.actionType.includes("RETWEET")) {
-            pIcon = "🔁";
-            pText = `RT ${s.targetProfile || ""}`;
-            pColor = "text-teal-400 border-teal-500/50 bg-teal-950/80";
-          } else if (s.actionType.includes("SCROLL")) {
-            pIcon = "📜";
-            pText = "Scroll 380px";
-            pColor = "text-sky-400 border-sky-500/50 bg-sky-950/80";
-          } else if (s.actionType.includes("DIRECT_LINK")) {
-            pIcon = "🔗";
-            pText = "Link Alvo";
-            pColor = "text-amber-400 border-amber-500/50 bg-amber-950/80";
-          } else if (s.actionType.includes("MIRROR")) {
-            pIcon = "🪞";
-            pText = "Espelhando";
-            pColor = "text-indigo-400 border-indigo-500/50 bg-indigo-950/80";
-          } else if (s.actionType.includes("PROFILE")) {
-            pIcon = "👀";
-            pText = `Perfil ${s.targetProfile || ""}`;
-            pColor = "text-purple-400 border-purple-500/50 bg-purple-950/80";
+            if (s.actionType.includes("COMMENT")) {
+              pIcon = "💬";
+              pColor = "text-purple-300 border-purple-500/60 bg-purple-950/90 shadow-[0_0_12px_rgba(168,85,247,0.4)]";
+            } else if (s.actionType.includes("LIKE")) {
+              pIcon = "❤️";
+              pColor = "text-rose-400 border-rose-500/50 bg-rose-950/80";
+            } else if (s.actionType.includes("SCROLL")) {
+              pIcon = "📜";
+              pColor = "text-sky-400 border-sky-500/50 bg-sky-950/80";
+            }
+
+            setFloatingPills((prev) => [...prev.slice(-2), { id: pillId, text: pText, icon: pIcon, color: pColor }]);
+            setTimeout(() => {
+              setFloatingPills((prev) => prev.filter((p) => p.id !== pillId));
+            }, 2500);
           }
-
-          setFloatingPills((prev) => [...prev.slice(-2), { id: pillId, text: pText, icon: pIcon, color: pColor }]);
-          setTimeout(() => {
-            setFloatingPills((prev) => prev.filter((p) => p.id !== pillId));
-          }, 1800);
         }
         await refresh();
       } catch {
@@ -377,16 +374,8 @@ export function AntidetectDashboard({ initialAccounts, initialStatus }: Props) {
       }
     };
 
-    const intervalMs =
-      ultraBrainMode === "ultra_aggressive"
-        ? 3500
-        : ultraBrainMode === "aggressive"
-        ? 6000
-        : ultraBrainMode === "medium"
-        ? 9000
-        : 14000;
-
-    const interval = setInterval(runWarmupStep, intervalMs);
+    runHumanPulse();
+    const interval = setInterval(runHumanPulse, 20000);
     return () => clearInterval(interval);
   }, [status.enabled, accounts.length, ultraBrainMode, refresh]);
 
@@ -510,7 +499,7 @@ export function AntidetectDashboard({ initialAccounts, initialStatus }: Props) {
     targetAccounts.forEach((acc) => handleOpenChrome(acc));
   }
 
-  // CHECK ACCOUNT
+  // CHECK ACCOUNT (RAIO-X PROFUNDO DE RESTRIÇÕES & SAÚDE DO X)
   async function handleCheckAccount(acc: PlatformAccount) {
     try {
       const res = await fetch("/api/automation/accounts/check", {
@@ -520,8 +509,12 @@ export function AntidetectDashboard({ initialAccounts, initialStatus }: Props) {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
-      const isLive = data.results?.[0]?.status === "live";
-      toast.show(`Conta @${acc.username}: ${isLive ? "🟢 LIVE (Ativa)" : "🔴 DIE (Suspensa)"}`);
+      const resItem = data.results?.[0];
+      if (resItem?.isRestricted) {
+        toast.show(`🚨 RESTRIÇÃO NO X (@${acc.username}): ${resItem.headline} (${resItem.cooldownHoursRemaining}h cooldown)`);
+      } else {
+        toast.show(`✅ Conta @${acc.username}: 100% LIMPA E ATIVA NO X`);
+      }
       await refresh();
     } catch (e) {
       toast.show(e instanceof Error ? e.message : "Erro ao verificar conta.");
@@ -1212,6 +1205,148 @@ export function AntidetectDashboard({ initialAccounts, initialStatus }: Props) {
                 ⏰ Ajustar Ritmo & Intervalos
               </button>
             </div>
+          </div>
+        </div>
+      </section>
+
+      {/* ============================================================== */}
+      {/* 1.55 BANNER DE ALERTA: RESTRIÇÃO / DISJUNTOR DO X ACIONADO     */}
+      {/* ============================================================== */}
+      {(() => {
+        const restrictedAccounts = accounts.filter(
+          (a) =>
+            a.status === "restricted" ||
+            a.status === "rate_limited" ||
+            a.status === "challenge" ||
+            Boolean(a.error_message?.toLowerCase().includes("restriç")) ||
+            Boolean(a.error_message?.toLowerCase().includes("disjuntor")) ||
+            Boolean(a.error_message?.toLowerCase().includes("rate limit"))
+        );
+
+        if (restrictedAccounts.length === 0) return null;
+
+        const primary = restrictedAccounts[0];
+        return (
+          <section className="w-full rounded-2xl border-2 border-rose-500/60 bg-gradient-to-r from-rose-950/70 via-red-950/50 to-zinc-950 p-4 sm:p-5 shadow-2xl shadow-rose-950/40 relative overflow-hidden enter">
+            <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+              <div className="flex items-start gap-3.5">
+                <div className="size-12 rounded-2xl bg-rose-500/20 text-rose-400 border border-rose-500/40 flex items-center justify-center text-[24px] shrink-0 animate-bounce">
+                  🚨
+                </div>
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-[16px] font-[800] text-rose-200 tracking-tight">
+                      RESTRIÇÃO DO X DETECTADA · DISJUNTOR ATIVADO
+                    </h3>
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-rose-500/30 text-rose-200 border border-rose-500/50 font-bold uppercase">
+                      Conta Protegida
+                    </span>
+                    <span className="text-[11px] font-mono font-bold text-rose-300">
+                      @{primary.username}
+                    </span>
+                  </div>
+                  <p className="text-[12.5px] text-rose-200/90 mt-1 max-w-[850px] leading-relaxed">
+                    {primary.error_message ||
+                      "O Twitter/X bloqueou temporariamente ações de escrita (curtidas/comentários). O robô congelou a conta para evitar suspensão permanente."}
+                  </p>
+                  <div className="mt-2 text-[11px] text-rose-300/80 flex flex-wrap items-center gap-3">
+                    <span>🛡️ <strong>Regra de Ouro:</strong> Nunca force ações durante a restrição para não agravar o bloqueio.</span>
+                    <span>⏱️ Período de desintoxicação algorítmica: 24h a 48h de silêncio.</span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0 w-full md:w-auto">
+                <button
+                  type="button"
+                  onClick={() => handleCheckAccount(primary)}
+                  className="btn btn-sm bg-rose-600 hover:bg-rose-500 text-white font-[700] border border-rose-400 shadow-md flex items-center gap-1.5"
+                >
+                  <span>🔬</span> Raio-X do X
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRecoveryGuideOpen(true)}
+                  className="btn btn-sm btn-glass text-rose-200 font-[600] flex items-center gap-1.5"
+                >
+                  <span>📖</span> Guia de Desbloqueio
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (confirm(`Deseja desativar o disjuntor de @${primary.username} e reabilitar a conta manualmente?`)) {
+                      await fetch("/api/automation/accounts/check", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ accountIds: [primary.id], forceClearCooldown: true }),
+                      });
+                      toast.show(`Disjuntor desativado. Conta @${primary.username} reabilitada.`);
+                      await refresh();
+                    }
+                  }}
+                  className="btn btn-sm btn-ghost text-zinc-400 hover:text-white text-[11px]"
+                >
+                  Resetar Manualmente
+                </button>
+              </div>
+            </div>
+          </section>
+        );
+      })()}
+
+      {/* ============================================================== */}
+      {/* 1.58 CONTROLE DE SESSÕES HUMANAS (HUMAN FLOW ENGINE)          */}
+      {/* ============================================================== */}
+      <section className="w-full rounded-2xl border border-sky-500/30 bg-gradient-to-r from-sky-950/40 via-zinc-950 to-zinc-900/60 p-4 sm:p-5 relative overflow-hidden">
+        <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <span className="text-[18px]">📱</span>
+              <h3 className="text-[15px] font-[800] text-[var(--ink)] tracking-tight flex items-center gap-2">
+                <span>Motor de Sessões de Celular (Human Flow Engine)</span>
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-300 border border-sky-500/30 font-bold uppercase">
+                  ANTI-DETECÇÃO 100%
+                </span>
+              </h3>
+            </div>
+            <p className="text-[12px] text-[var(--muted)] leading-relaxed">
+              {humanSession
+                ? humanSession.stateDescription
+                : "Simula o comportamento estocástico real de celular: 3 a 5 aberturas espontâneas por dia, 90% do tempo em leitura/rolagem e celular guardado no bolso por 2 a 4 horas."}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={async () => {
+                await fetch("/api/automation/warmup/run", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ action: "start_session", durationMinutes: 10 }),
+                });
+                toast.show("📱 Sessão de celular iniciada (10 min de navegação orgânica)");
+                await refresh();
+              }}
+              className="btn btn-sm btn-primary bg-sky-600 hover:bg-sky-500 text-white font-[700] flex items-center gap-1.5"
+            >
+              <span>📱</span> Pegar Celular Agora (Sessão 10m)
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                await fetch("/api/automation/warmup/run", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ action: "pocket" }),
+                });
+                toast.show("📵 Celular guardado no bolso. Pausa humana de 2h iniciada.");
+                await refresh();
+              }}
+              className="btn btn-sm btn-glass text-zinc-300 hover:text-white font-[600] flex items-center gap-1.5"
+            >
+              <span>📵</span> Guardar no Bolso (Pausa)
+            </button>
           </div>
         </div>
       </section>
@@ -3938,6 +4073,116 @@ export function AntidetectDashboard({ initialAccounts, initialStatus }: Props) {
                 onClick={() => setBrainModalAccount(null)}
               >
                 Fechar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ============================================================== */}
+      {/* 11. MODAL: PROTOCOLO DE RECUPERAÇÃO DO TRUST SCORE DO X         */}
+      {/* ============================================================== */}
+      {recoveryGuideOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/75 backdrop-blur-md overflow-hidden enter">
+          <div className="w-full max-w-[780px] max-h-[calc(100dvh-48px)] flex flex-col bg-[var(--surface)] text-[var(--ink)] border border-[var(--line)] rounded-2xl shadow-2xl overflow-hidden">
+            <div className="p-5 border-b border-[var(--line)] flex items-center justify-between shrink-0">
+              <div className="flex items-center gap-3">
+                <div className="size-11 rounded-2xl bg-amber-500/20 text-amber-400 border border-amber-500/30 flex items-center justify-center font-bold text-[20px]">
+                  🛡️
+                </div>
+                <div>
+                  <h2 className="text-[17.5px] font-[750] text-[var(--ink)] flex items-center gap-2">
+                    <span>Protocolo de Recuperação do Trust Score do X</span>
+                    <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30 font-bold uppercase">
+                      Desintoxicação Algorítmica
+                    </span>
+                  </h2>
+                  <p className="text-[12px] text-[var(--muted)] mt-0.5">
+                    Como zerar a pontuação de risco no Twitter/X e reabilitar a conta com 100% de segurança.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => setRecoveryGuideOpen(false)}
+              >
+                <IconX size={16} />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-4 text-[13px]">
+              {/* Box de Diagnóstico */}
+              <div className="p-4 rounded-xl border border-rose-500/40 bg-rose-950/20 text-rose-200">
+                <div className="font-[750] text-[13.5px] flex items-center gap-2 text-rose-300">
+                  <span>⚠️</span> Por que a conta tomou restrição temporária no X?
+                </div>
+                <p className="text-[12px] text-rose-200/90 mt-1 leading-relaxed">
+                  O algoritmo de anti-spam do X (filtro Pegasus) monitora a relação entre <em>impressões de tela</em> e <em>ações de escrita</em>. Se um robô dispara ações contínuas a cada poucos segundos, o X bloqueia temporariamente a permissão de curtir e comentar. O disjuntor de segurança do AxysBot congelou as ações para impedir a suspensão da conta.
+                </p>
+              </div>
+
+              {/* 4 Passos Obrigatórios */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div className="p-3.5 rounded-xl border border-[var(--line)] bg-[var(--sunken)]/60">
+                  <div className="flex items-center gap-2 font-[750] text-[13px] text-amber-300">
+                    <span className="size-6 rounded-full bg-amber-500/20 flex items-center justify-center font-mono text-[11px]">1</span>
+                    <span>Silêncio Absoluto (24h a 48h)</span>
+                  </div>
+                  <p className="text-[12px] text-[var(--ink-2)] mt-1.5 leading-relaxed">
+                    Não force curtidas, comentários ou automações enquanto a restrição estiver ativa. Insistir em ações rejeitadas converte uma restrição temporária em suspensão de 7 dias. O bot mantém a conta protegida.
+                  </p>
+                </div>
+
+                <div className="p-3.5 rounded-xl border border-[var(--line)] bg-[var(--sunken)]/60">
+                  <div className="flex items-center gap-2 font-[750] text-[13px] text-sky-300">
+                    <span className="size-6 rounded-full bg-sky-500/20 flex items-center justify-center font-mono text-[11px]">2</span>
+                    <span>Acesso Humano no App do Celular</span>
+                  </div>
+                  <p className="text-[12px] text-[var(--ink-2)] mt-1.5 leading-relaxed">
+                    Abra o aplicativo oficial do Twitter no celular pelo 4G/5G normal. Role o feed &quot;Para Você&quot; por 5 a 10 minutos apenas lendo (sem curtir nada). Isso envia telemetria de toque e giroscópio para reabilitar o trust score.
+                  </p>
+                </div>
+
+                <div className="p-3.5 rounded-xl border border-[var(--line)] bg-[var(--sunken)]/60">
+                  <div className="flex items-center gap-2 font-[750] text-[13px] text-purple-300">
+                    <span className="size-6 rounded-full bg-purple-500/20 flex items-center justify-center font-mono text-[11px]">3</span>
+                    <span>Verificação de Segurança (se houver)</span>
+                  </div>
+                  <p className="text-[12px] text-[var(--ink-2)] mt-1.5 leading-relaxed">
+                    Se o aplicativo oficial exibir confirmação de telefone (SMS) ou desafio Arkose (girar imagem), resolva diretamente no celular. Após concluído, aguarde 2 horas antes de reativar.
+                  </p>
+                </div>
+
+                <div className="p-3.5 rounded-xl border border-[var(--line)] bg-[var(--sunken)]/60">
+                  <div className="flex items-center gap-2 font-[750] text-[13px] text-emerald-300">
+                    <span className="size-6 rounded-full bg-emerald-500/20 flex items-center justify-center font-mono text-[11px]">4</span>
+                    <span>Retomada com Sessões de 10 min</span>
+                  </div>
+                  <p className="text-[12px] text-[var(--ink-2)] mt-1.5 leading-relaxed">
+                    Ao fim das 24 horas, clique em <strong>&quot;Raio-X do X&quot;</strong>. Com a conta limpa, o novo motor opera exclusivamente em sessões de 10 minutos, com 90% do tempo em rolagem/leitura e pausas de 2 a 4 horas.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="p-4 border-t border-[var(--line)] bg-[var(--surface)] flex items-center justify-between gap-2 shrink-0">
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                onClick={() => setRecoveryGuideOpen(false)}
+              >
+                Fechar
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-primary bg-amber-600 hover:bg-amber-500 text-white font-[700]"
+                onClick={() => {
+                  toast.show("Protocolo compreendido. A conta permanecerá protegida em repouso.");
+                  setRecoveryGuideOpen(false);
+                }}
+              >
+                Entendido, Manter em Repouso Protetor
               </button>
             </div>
           </div>

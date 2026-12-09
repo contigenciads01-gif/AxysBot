@@ -1395,12 +1395,12 @@ export function AntidetectDashboard({ initialAccounts, initialStatus }: Props) {
                         onChange={toggleSelectAll}
                       />
                     </th>
-                    <th className="p-3 min-w-[200px]">Conta & Autenticação</th>
-                    <th className="p-3 min-w-[120px] text-center">Saúde</th>
-                    <th className="p-3 min-w-[150px]">Rede / Proxy</th>
-                    <th className="p-3 min-w-[240px]">O que está fazendo</th>
-                    <th className="p-3 min-w-[130px] text-center">Credenciais</th>
-                    <th className="p-3 min-w-[210px] text-right">Ações</th>
+                    <th className="px-2.5 py-2.5 min-w-[165px]">Conta & Autenticação</th>
+                    <th className="px-2.5 py-2.5 w-[105px] text-center">Saúde</th>
+                    <th className="px-2.5 py-2.5 w-[115px]">Rede / Proxy</th>
+                    <th className="px-2.5 py-2.5 min-w-[160px] max-w-[220px]">O que está fazendo</th>
+                    <th className="px-2.5 py-2.5 w-[115px] text-center">Credenciais</th>
+                    <th className="px-2.5 py-2.5 w-[155px] text-right">Ações</th>
                   </tr>
                 </thead>
 

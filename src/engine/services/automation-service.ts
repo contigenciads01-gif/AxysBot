@@ -11,6 +11,8 @@ import type {
   BotConfig,
 } from "../types";
 
+const gEngine = globalThis as typeof globalThis & { __axysEnginePaused?: boolean };
+
 export class AutomationService {
   /**
    * Status consolidado do motor de automação para o topo do Dashboard.
@@ -32,7 +34,7 @@ export class AutomationService {
       db().from("automation_tasks").select("id", { count: "exact", head: true }).in("status", ["pending", "waiting_rate_limit"]),
       db().from("automation_tasks").select("id", { count: "exact", head: true }).eq("status", "processing"),
       db().from("account_metrics").select("tasks_completed, tasks_failed").eq("date", today),
-      db().from("bot_actions_log").select("created_at").order("created_at", { ascending: false }).limit(1).maybeSingle(),
+      db().from("bot_actions_log").select("created_at").neq("action_type", "__BOT_STATE_SNAPSHOT__").order("created_at", { ascending: false }).limit(1).maybeSingle(),
       db().from("settings").select("paused").limit(1).maybeSingle(),
     ]);
 
@@ -43,7 +45,7 @@ export class AutomationService {
       failedToday += m.tasks_failed ?? 0;
     }
 
-    const isGloballyPaused = Boolean(engineSetting?.paused);
+    const isGloballyPaused = engineSetting ? Boolean(engineSetting.paused) : Boolean(gEngine.__axysEnginePaused);
 
     return {
       enabled: !isGloballyPaused,
@@ -62,12 +64,16 @@ export class AutomationService {
    * Liga ou desliga o motor globalmente.
    */
   static async setEngineEnabled(enabled: boolean): Promise<void> {
+    gEngine.__axysEnginePaused = !enabled;
     try {
       const { data } = await db().from("settings").select("account_id").limit(1).maybeSingle();
       if (data?.account_id) {
-        await db().from("settings").update({ paused: !enabled }).eq("account_id", data.account_id);
+        await db().from("settings").update({ paused: !enabled, updated_at: new Date().toISOString() }).eq("account_id", data.account_id);
       } else {
-        await db().from("settings").upsert({ account_id: "global", paused: !enabled }, { onConflict: "account_id" });
+        const { data: xAcc } = await db().from("x_accounts").select("id").limit(1).maybeSingle();
+        if (xAcc?.id) {
+          await db().from("settings").upsert({ account_id: xAcc.id, paused: !enabled }, { onConflict: "account_id" });
+        }
       }
     } catch (e) {
       console.warn("[automation] sincronização de settings.paused em DB falhou:", e);
@@ -113,9 +119,51 @@ export class AutomationService {
   static async updateAccountConfig(accountId: string, patch: Partial<BotConfig>): Promise<void> {
     const { error } = await db()
       .from("bot_configs")
-      .upsert({ account_id: accountId, ...patch, updated_at: new Date().toISOString() });
+      .upsert({ account_id: accountId, ...patch, updated_at: new Date().toISOString() }, { onConflict: "account_id" });
 
     if (error) throw error;
+  }
+
+  /**
+   * Atualiza campos diretos da conta em platform_accounts (tokens, proxy, senha, status).
+   */
+  static async updateAccountProfile(
+    accountId: string,
+    patch: Record<string, unknown>
+  ): Promise<void> {
+    const allowed = [
+      "platform",
+      "display_name",
+      "email",
+      "account_password",
+      "email_password",
+      "phone",
+      "auth_token",
+      "ct0",
+      "proxy",
+      "proxy_active",
+      "paused",
+      "is_active",
+      "status",
+      "current_action",
+    ];
+    const cleanPatch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+    for (const k of allowed) {
+      if (patch[k] !== undefined) cleanPatch[k] = patch[k];
+    }
+
+    const { error } = await db()
+      .from("platform_accounts")
+      .update(cleanPatch)
+      .eq("id", accountId);
+
+    if (error) throw error;
+
+    if (typeof patch.auth_token === "string" && patch.auth_token.trim().length > 0) {
+      await TokenVault.storeTokens(accountId, {
+        accessToken: patch.auth_token.trim(),
+      }).catch(() => {});
+    }
   }
 
   /**
@@ -227,6 +275,7 @@ export class AutomationService {
     let q = db()
       .from("bot_actions_log")
       .select("*")
+      .neq("action_type", "__BOT_STATE_SNAPSHOT__")
       .order("created_at", { ascending: false })
       .limit(filters.limit ?? 50);
 

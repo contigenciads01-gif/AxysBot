@@ -5,6 +5,7 @@ import { TokenVault } from "@/engine/security/token-vault";
 import { XConnector } from "@/engine/connectors/x-connector";
 import { selectUltraBrainComment, generateUltraBrainThought, type UltraBrainMode } from "@/engine/ultrabrain/modes";
 import { analyzeTwitterError, triggerEmergencyCircuitBreaker } from "@/engine/security/circuit-breaker";
+import { MetricsCollector } from "@/engine/metrics/collector";
 
 export async function POST(req: Request) {
   const denied = await requireSession();
@@ -185,24 +186,14 @@ export async function POST(req: Request) {
       .eq("id", account.id);
 
     // 6. Grava no log de auditoria
-    await db()
-      .from("bot_actions_log")
-      .insert({
-        account_id: account.id,
-        action_type: "AUTO_COMMENT",
-        status: "COMPLETED",
-        details: {
-          tweetId,
-          commentText,
-          dispatchMethod,
-          detailMessage,
-          mode,
-          targetProfile,
-          fullDetail,
-        },
-        duration_ms: 1800,
-        created_at: new Date().toISOString(),
-      });
+    await MetricsCollector.recordAction({
+      accountId: account.id,
+      actionType: "AUTO_COMMENT",
+      status: "COMPLETED",
+      xPostId: tweetId,
+      detail: fullDetail,
+      durationMs: 1800,
+    });
 
     return NextResponse.json({
       ok: true,

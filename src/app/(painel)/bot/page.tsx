@@ -27,9 +27,9 @@ export default async function BotPage() {
     <div className="flex flex-col gap-[var(--gap)] w-full max-w-full">
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="h1">Aquecedor de Contas & Multi-Perfil</h1>
+          <h1 className="h1">Centro de Comando do Bot</h1>
           <p className="mt-1 text-[var(--ink-2)] max-w-[75ch]">
-            Controle de contas com e-mail, senha, proxies dedicadas, inicialização isolada no Chrome e aquecimento orgânico indetectável.
+            Gerencie suas contas, acompanhe o ritmo humano de sessões, monitore o Radar ao vivo e valide o checklist completo do sistema.
           </p>
         </div>
       </header>

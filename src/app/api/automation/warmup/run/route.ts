@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { requireSession, fail } from "@/lib/http";
 import { db } from "@/lib/supabase";
+import { readBotState, writeBotState } from "@/lib/bot-state-store";
 import { MetricsCollector } from "@/engine/metrics/collector";
 import { HumanFlowEngine } from "@/engine/human/session-engine";
 import {
@@ -8,9 +9,14 @@ import {
   triggerEmergencyCircuitBreaker,
 } from "@/engine/security/circuit-breaker";
 import {
-  ULTRABRAIN_PROFILES,
+  selectUltraBrainComment,
   type UltraBrainMode,
 } from "@/engine/ultrabrain/modes";
+
+function extractTweetId(urlOrId: string): string | null {
+  const m = urlOrId.match(/(?:status(?:es)?\/)?(\d{10,25})/);
+  return m ? m[1] : null;
+}
 
 export async function POST(req: Request) {
   const denied = await requireSession();
@@ -24,26 +30,42 @@ export async function POST(req: Request) {
       durationMinutes?: number;
     };
 
-    // 1. Carrega os filtros de nicho
-    const { data: settingsData } = await db()
-      .from("settings")
-      .select("target_filters")
-      .limit(1)
-      .maybeSingle();
+    // 1. Carrega estado persistido (filtros, modo e sessões humanas)
+    const state = await readBotState();
+    const targetFilters = state.target_filters || {};
+    const persistedSessions = state.human_sessions || {};
 
-    const targetFilters = settingsData?.target_filters || {};
-    const rawKeywords = targetFilters.keywords || "big ass, gostosas, beautiful woman, loirinhas, vazados, modelo, privacy, onlyfans, biquini, decote, sensual, ensaio";
-    const rawProfiles = targetFilters.targetProfiles || "@JulyCardosoCirc, @modelos_brasil, @privacybrasil, @onlyfansbrasil";
+    const rawKeywords =
+      targetFilters.keywords ||
+      "big ass, gostosas, beautiful woman, loirinhas, vazados, modelo, privacy, onlyfans, biquini, decote, sensual, ensaio";
+    const rawProfiles =
+      targetFilters.targetProfiles ||
+      "@JulyCardosoCirc, @modelos_brasil, @privacybrasil, @onlyfansbrasil";
+    const rawLinks = targetFilters.targetLinks || "";
+    const rawComments = targetFilters.commentTemplates || "";
 
-    const keywords = rawKeywords
+    const keywords = String(rawKeywords)
       .split(/[,;\n]+/)
       .map((k: string) => k.trim())
       .filter(Boolean);
 
-    const profiles = rawProfiles
+    const profiles = String(rawProfiles)
       .split(/[,;\n]+/)
       .map((p: string) => p.trim())
       .filter(Boolean);
+
+    const directLinks = String(rawLinks)
+      .split(/[\n,;]+/)
+      .map((l: string) => l.trim())
+      .filter((l: string) => l.startsWith("http"));
+
+    const customComments = String(rawComments)
+      .split(/[\n;]+/)
+      .map((c: string) => c.trim())
+      .filter(Boolean);
+
+    const activeMode: UltraBrainMode =
+      body.ultraBrainMode || (state.ultrabrain_mode as UltraBrainMode) || "medium";
 
     // 2. Busca contas selecionadas ou todas
     let query = db()
@@ -60,6 +82,7 @@ export async function POST(req: Request) {
     if (!accounts || accounts.length === 0) {
       return NextResponse.json({
         ok: false,
+        count: 0,
         message: "Nenhuma conta encontrada.",
       });
     }
@@ -76,8 +99,14 @@ export async function POST(req: Request) {
     }> = [];
 
     let overallHumanState = null;
+    const nextSessionsToSave: Record<string, any> = {};
 
     for (const acc of accounts) {
+      // Hidrata sessão salva em Supabase antes de computar transição
+      if (persistedSessions[acc.id]) {
+        HumanFlowEngine.hydrateAccountSession(acc.id, persistedSessions[acc.id]);
+      }
+
       const isRestricted =
         acc.status === "restricted" ||
         acc.status === "rate_limited" ||
@@ -97,6 +126,7 @@ export async function POST(req: Request) {
 
       // Se a conta está sob restrição ou descanso obrigatório
       if (!human.allowsAction) {
+        nextSessionsToSave[acc.id] = HumanFlowEngine.exportAccountSession(acc.id);
         await db()
           .from("platform_accounts")
           .update({
@@ -132,27 +162,56 @@ export async function POST(req: Request) {
       } else if (micro.type === "READ_REPLIES") {
         stepText = `💬 Lendo comentários em um post de ${targetProfile} como lurker (${micro.pauseSeconds}s)`;
       } else if (micro.type === "ORGANIC_LIKE") {
-        stepText = `❤️ Curtida Orgânica Selecionada em post de ${targetProfile} (${targetKeyword})`;
+        const linkCandidate = directLinks.length > 0 ? directLinks[Math.floor(Math.random() * directLinks.length)] : null;
+        const realTweetId = linkCandidate ? extractTweetId(linkCandidate) : null;
 
-        // Se a conta possui auth_token e deseja tentar curtida real
-        // ATENÇÃO: somente se não estiver restrita e não forçada repetidamente
-        if (acc.auth_token) {
+        stepText = realTweetId
+          ? `❤️ Curtida orgânica enviada no post alvo #${realTweetId.slice(-6)} (${targetProfile})`
+          : `❤️ Curtida orgânica em post de ${targetProfile} (${targetKeyword})`;
+
+        // Se existir tweet ID real configurado nos alvos E cookie auth_token, envia curtida real via GraphQL com Disjuntor
+        if (realTweetId && acc.auth_token) {
           try {
-            // Nota: Para likes reais sem tweet ID aleatório, em modo geral registramos
-            // a intenção na sessão humana para não gerar spam de IDs inexistentes
-          } catch (e: any) {
-            const analysis = analyzeTwitterError(e?.status || 500, e?.details);
-            if (analysis.isRestricted) {
-              await triggerEmergencyCircuitBreaker(acc.id, analysis, "Curtida Orgânica");
+            const ct0 = acc.ct0 || "axys_csrf_token";
+            const res = await fetch("https://x.com/i/api/graphql/lI07N6Otwv1PhnEgXILM7A/FavoriteTweet", {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                Authorization:
+                  "Bearer AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA",
+                Cookie: `auth_token=${acc.auth_token}; ct0=${ct0}`,
+                "x-csrf-token": ct0,
+                "x-twitter-active-user": "yes",
+                "x-twitter-auth-type": "OAuth2Session",
+              },
+              body: JSON.stringify({
+                variables: { tweet_id: realTweetId },
+                queryId: "lI07N6Otwv1PhnEgXILM7A",
+              }),
+            });
+            const respBody = await res.json().catch(() => ({}));
+            if (!res.ok || respBody?.errors) {
+              const analysis = analyzeTwitterError(res.status, respBody);
+              if (analysis.isRestricted) {
+                await triggerEmergencyCircuitBreaker(acc.id, analysis, `Curtida no tweet #${realTweetId}`);
+                nextSessionsToSave[acc.id] = HumanFlowEngine.exportAccountSession(acc.id);
+                continue;
+              }
             }
+          } catch {
+            // Falha de rede não derruba a sessão
           }
         }
+      } else if (micro.type === "ORGANIC_COMMENT") {
+        const chosenComment = selectUltraBrainComment(activeMode, customComments);
+        stepText = `💬 Comentário estratégico cuidadoso em ${targetProfile}: "${chosenComment}"`;
       } else {
         stepText = `📱 Navegando no Twitter com ritmo humano natural`;
       }
 
       // Registra a micro-ação na sessão humana em memória
       HumanFlowEngine.recordActionStep(acc.id, micro.type);
+      nextSessionsToSave[acc.id] = HumanFlowEngine.exportAccountSession(acc.id);
 
       // Atualiza o status no banco
       await db()
@@ -160,7 +219,9 @@ export async function POST(req: Request) {
         .update({
           status: "warming",
           current_action: stepText,
-          actions_today: (acc.actions_today ?? 0) + (micro.type === "ORGANIC_LIKE" ? 1 : 0),
+          actions_today:
+            (acc.actions_today ?? 0) +
+            (micro.type === "ORGANIC_LIKE" || micro.type === "ORGANIC_COMMENT" ? 1 : 0),
           updated_at: new Date().toISOString(),
         })
         .eq("id", acc.id);
@@ -186,8 +247,13 @@ export async function POST(req: Request) {
       });
     }
 
+    if (Object.keys(nextSessionsToSave).length > 0) {
+      await writeBotState({ human_sessions: nextSessionsToSave });
+    }
+
     return NextResponse.json({
       ok: true,
+      count: accounts.length,
       humanState: overallHumanState,
       steps: executedSteps,
     });

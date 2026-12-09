@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { requireSession, fail } from "@/lib/http";
 import { db } from "@/lib/supabase";
+import { readBotState, writeBotState } from "@/lib/bot-state-store";
 
 export interface HumanCadenceConfig {
   sessionDurationMinMinutes: number; // Ex: 7.2 min
@@ -181,6 +182,10 @@ export async function GET() {
   if (denied) return denied;
 
   try {
+    const state = await readBotState();
+    if (state.cadence) {
+      savedCadence = sanitizeCadence(state.cadence as Partial<HumanCadenceConfig>);
+    }
     const bioState = calculateBiologicalState(savedCadence);
 
     return NextResponse.json({
@@ -204,8 +209,9 @@ export async function POST(req: Request) {
     }
 
     savedCadence = sanitizeCadence(body.cadence);
+    await writeBotState({ cadence: savedCadence });
 
-    // Sincroniza working_hours_start e end em bot_configs com filtro seguro
+    // Sincroniza working_hours_start e end em bot_configs usando PK account_id
     try {
       const client = db();
       await client
@@ -217,7 +223,7 @@ export async function POST(req: Request) {
           max_interval_seconds: Math.round(savedCadence.actionJitterMaxSeconds),
           updated_at: new Date().toISOString(),
         })
-        .neq("id", "00000000-0000-0000-0000-000000000000");
+        .neq("account_id", "00000000-0000-0000-0000-000000000000");
     } catch {
       // Ignora falhas de conexão de DB secundária
     }

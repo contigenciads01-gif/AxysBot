@@ -4,6 +4,7 @@ import { db } from "@/lib/supabase";
 import { TokenVault } from "@/engine/security/token-vault";
 import { XConnector } from "@/engine/connectors/x-connector";
 import { analyzeTwitterError, triggerEmergencyCircuitBreaker } from "@/engine/security/circuit-breaker";
+import { MetricsCollector } from "@/engine/metrics/collector";
 
 export async function POST(req: Request) {
   const denied = await requireSession();
@@ -137,16 +138,14 @@ export async function POST(req: Request) {
     }
 
     // 4. Grava no log de auditoria
-    await db()
-      .from("bot_actions_log")
-      .insert({
-        account_id: account.id,
-        action_type: "AUTO_RETWEET",
-        status: "COMPLETED",
-        details: { tweetId, detail: detailMessage },
-        duration_ms: 1200,
-        created_at: new Date().toISOString(),
-      });
+    await MetricsCollector.recordAction({
+      accountId: account.id,
+      actionType: "AUTO_RETWEET",
+      status: "COMPLETED",
+      xPostId: tweetId,
+      detail: detailMessage,
+      durationMs: 1200,
+    });
 
     // 5. Atualiza a última ação na conta
     await db()

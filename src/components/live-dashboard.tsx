@@ -88,6 +88,7 @@ export function LiveDashboard({ initial, initialQueue, initialPaused }: { initia
           {dueNow.length ? (
             <button type="button" className="btn btn-primary" onClick={() => setPublishing(dueNow[0])}>Publicar o próximo no X</button>
           ) : null}
+          <Link href="/bot" className="btn btn-glass">Centro de Comando (/bot)</Link>
           <Link href="/x" className="btn btn-glass">Abrir X Controller</Link>
         </div>
       </section>

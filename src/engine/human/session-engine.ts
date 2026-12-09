@@ -99,6 +99,16 @@ function getOrCreateMemory(accountId: string): AccountMemorySession {
  * Motor de Sessões Humanas Reais do Celular
  */
 export class HumanFlowEngine {
+  static hydrateAccountSession(accountId: string, snapshot?: Partial<AccountMemorySession>) {
+    if (!snapshot || typeof snapshot !== "object") return;
+    const current = getOrCreateMemory(accountId);
+    memoryStore.set(accountId, { ...current, ...snapshot });
+  }
+
+  static exportAccountSession(accountId: string): AccountMemorySession {
+    return { ...getOrCreateMemory(accountId) };
+  }
+
   /**
    * Calcula o estado humano atual de uma conta
    */

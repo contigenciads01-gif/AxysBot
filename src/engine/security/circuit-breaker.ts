@@ -1,5 +1,6 @@
 import "server-only";
 import { db } from "@/lib/supabase";
+import { MetricsCollector } from "@/engine/metrics/collector";
 import { PlatformAccount } from "../types";
 
 export interface RestrictionAnalysis {
@@ -203,25 +204,15 @@ export async function triggerEmergencyCircuitBreaker(
       .eq("id", accountId);
 
     // 2. Grava evento crítico no log de ações
-    await db()
-      .from("bot_actions_log")
-      .insert({
-        account_id: accountId,
-        action_type: "CIRCUIT_BREAKER_TRIGGERED",
-        status: "RESTRICTED",
-        details: {
-          headline: analysis.headline,
-          detail: analysis.detail,
-          code: analysis.code,
-          type: analysis.type,
-          cooldownHours: analysis.cooldownHours,
-          cooldownUntil: cooldownUntil.toISOString(),
-          contextAction: contextAction || "Ação de interação no X",
-          recommendations: analysis.recommendations,
-        },
-        duration_ms: 0,
-        created_at: now.toISOString(),
-      });
+    await MetricsCollector.recordAction({
+      accountId,
+      actionType: "CIRCUIT_BREAKER_TRIGGERED",
+      status: "FAILED",
+      errorCode: analysis.code ? String(analysis.code) : analysis.type,
+      errorMessage: analysis.headline,
+      detail: `${formattedMsg} | Ação: ${contextAction || "Interação no X"}`,
+      durationMs: 0,
+    });
   } catch (err) {
     console.error("[CircuitBreaker] Falha ao registrar disjuntor de emergência:", err);
   }

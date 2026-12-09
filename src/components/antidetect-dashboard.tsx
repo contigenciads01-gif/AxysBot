@@ -19,6 +19,8 @@ import {
   NICHE_HOT_COMMENTS,
   type UltraBrainMode,
 } from "@/engine/ultrabrain/modes";
+import { BotChecklistTab } from "./bot/bot-checklist-tab";
+import { BotStrategyTab } from "./bot/bot-strategy-tab";
 
 interface Props {
   initialAccounts: Array<PlatformAccount & { config?: BotConfig }>;
@@ -64,9 +66,12 @@ export function AntidetectDashboard({ initialAccounts, initialStatus }: Props) {
   const [now, setNow] = useState(() => Date.now());
   const [busy, setBusy] = useState<string | null>(null);
 
-  // Filtro de Busca e Seleção
+  // Filtro de Busca, Seleção e Abas do Painel Unificado
   const [search, setSearch] = useState("");
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [workspaceTab, setWorkspaceTab] = useState<"accounts" | "radar" | "strategy" | "checklist">("accounts");
+  const [radarFilter, setRadarFilter] = useState<"all" | "ultrabrain" | "human" | "alerts">("all");
+  const [credPopoverId, setCredPopoverId] = useState<string | null>(null);
 
   // Visibilidade de senhas
   const [visiblePasswords, setVisiblePasswords] = useState<Record<string, boolean>>({});
@@ -154,13 +159,14 @@ export function AntidetectDashboard({ initialAccounts, initialStatus }: Props) {
   const [commentInputText, setCommentInputText] = useState("Nossa senhora, não tenho maturidade pra essa foto... 🔥🤤");
 
   // UltraBrain: Modo Ativo de Ação do Bot
-  const [ultraBrainMode, setUltraBrainMode] = useState<UltraBrainMode>("aggressive");
+  const [ultraBrainMode, setUltraBrainMode] = useState<UltraBrainMode>("medium");
 
-  // Modal 6: Editar Auth Token da Conta
+  // Modal 6: Editar Auth Token & Proxy da Conta
   const [tokenModalOpen, setTokenModalOpen] = useState(false);
   const [editingTokenAccount, setEditingTokenAccount] = useState<PlatformAccount | null>(null);
   const [inputAuthToken, setInputAuthToken] = useState("");
   const [inputCt0, setInputCt0] = useState("");
+  const [inputProxy, setInputProxy] = useState("");
 
   // Modal 8: Ritmo Humano, Intervalos & Pausas Biológicas
   const [cadenceModalOpen, setCadenceModalOpen] = useState(false);
@@ -396,10 +402,13 @@ export function AntidetectDashboard({ initialAccounts, initialStatus }: Props) {
         setContextMenu((prev) => ({ ...prev, visible: false }));
         setCopySubmenuOpen(false);
       }
+      if (credPopoverId) {
+        setCredPopoverId(null);
+      }
     };
     window.addEventListener("click", handleOutsideClick);
     return () => window.removeEventListener("click", handleOutsideClick);
-  }, [contextMenu.visible]);
+  }, [contextMenu.visible, credPopoverId]);
 
   // Contadores
   const totalCount = accounts.length;
@@ -579,7 +588,15 @@ export function AntidetectDashboard({ initialAccounts, initialStatus }: Props) {
     }
   }
 
-  // SALVAR NOVO AUTH TOKEN NA CONTA
+  function openTokenModal(acc: PlatformAccount) {
+    setEditingTokenAccount(acc);
+    setInputAuthToken(acc.auth_token || "");
+    setInputCt0(acc.ct0 || "");
+    setInputProxy(acc.proxy || "");
+    setTokenModalOpen(true);
+  }
+
+  // SALVAR NOVO AUTH TOKEN & PROXY NA CONTA
   async function handleSaveAuthToken(e: React.FormEvent) {
     e.preventDefault();
     if (!editingTokenAccount) return;
@@ -589,21 +606,24 @@ export function AntidetectDashboard({ initialAccounts, initialStatus }: Props) {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          config: {
+          account: {
             auth_token: inputAuthToken.trim(),
-            ct0: inputCt0.trim() || undefined,
+            ct0: inputCt0.trim() || null,
+            proxy: inputProxy.trim() || null,
+            proxy_active: Boolean(inputProxy.trim()),
           },
         }),
       });
       if (!res.ok) throw new Error((await res.json()).error);
 
-      toast.show(`🔑 Token atualizado para @${editingTokenAccount.username}!`);
+      toast.show(`🔑 Credenciais e Proxy atualizadas para @${editingTokenAccount.username}!`);
       setTokenModalOpen(false);
       setInputAuthToken("");
       setInputCt0("");
+      setInputProxy("");
       await refresh();
     } catch (e) {
-      toast.show(e instanceof Error ? e.message : "Erro ao atualizar token.");
+      toast.show(e instanceof Error ? e.message : "Erro ao atualizar credenciais.");
     } finally {
       setBusy(null);
     }
@@ -863,430 +883,203 @@ export function AntidetectDashboard({ initialAccounts, initialStatus }: Props) {
 
   const actionBadge = getActionBadge(currentActionText);
 
+  const restrictedAccounts = accounts.filter(
+    (a) =>
+      a.status === "restricted" ||
+      a.status === "rate_limited" ||
+      a.status === "challenge" ||
+      a.status === "die" ||
+      Boolean(a.error_message?.toLowerCase().includes("restriç")) ||
+      Boolean(a.error_message?.toLowerCase().includes("disjuntor")) ||
+      Boolean(a.error_message?.toLowerCase().includes("rate limit"))
+  );
+  const healthyCount = Math.max(0, accounts.length - restrictedAccounts.length);
+  const xCount = accounts.filter((a) => (a.platform || "x") === "x").length;
+  const igCount = accounts.filter((a) => a.platform === "instagram").length;
+  const ttCount = accounts.filter((a) => a.platform === "tiktok").length;
+
   return (
     <div className="flex flex-col gap-4 w-full max-w-full">
       {/* ============================================================== */}
-      {/* 1. MASTER BOT CARD: BOTÃO GERAL DE LIGAR E DESLIGAR VISÍVEL    */}
+      {/* 1. CABEÇALHO DE COMANDO UNIFICADO (LIMPO E DIRETO)             */}
       {/* ============================================================== */}
       <section
-        className={`liquid-glass glass-card panel-pad w-full flex flex-wrap items-center justify-between gap-4 border-2 transition-all ${
-          status.enabled
-            ? "border-emerald-500/50 bg-emerald-950/10 shadow-lg shadow-emerald-500/10"
-            : "border-rose-500/50 bg-rose-950/10 shadow-lg shadow-rose-500/10"
+        className={`liquid-glass glass-card panel-pad w-full flex flex-col lg:flex-row lg:items-center justify-between gap-4 border transition-all ${
+          restrictedAccounts.length > 0
+            ? "border-rose-500/50 bg-rose-950/10"
+            : status.enabled
+              ? "border-emerald-500/40 bg-emerald-950/10"
+              : "border-[var(--line)]"
         }`}
         data-glass
       >
-        <div className="flex items-center gap-4 min-w-0">
+        <div className="flex items-center gap-3.5 min-w-0">
           <div
-            className={`size-14 rounded-2xl grid place-items-center shrink-0 transition-transform ${
-              status.enabled
-                ? "bg-emerald-500/20 text-emerald-400 scale-105"
-                : "bg-rose-500/20 text-rose-400"
+            className={`size-12 rounded-2xl grid place-items-center shrink-0 transition-transform ${
+              restrictedAccounts.length > 0
+                ? "bg-rose-500/20 text-rose-400"
+                : status.enabled
+                  ? "bg-emerald-500/20 text-emerald-400"
+                  : "bg-[var(--sunken)] text-[var(--muted)] border border-[var(--line)]"
             }`}
           >
-            <IconBot size={30} />
+            <IconBot size={26} />
           </div>
 
           <div className="min-w-0">
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
               <span
-                className={`size-3 rounded-full ${
-                  status.enabled
-                    ? "bg-emerald-500 shadow-[0_0_12px_#10b981] animate-pulse"
-                    : "bg-rose-500"
+                className={`size-2.5 rounded-full ${
+                  restrictedAccounts.length > 0
+                    ? "bg-rose-500 animate-ping"
+                    : status.enabled
+                      ? "bg-emerald-500 shadow-[0_0_10px_#10b981] animate-pulse"
+                      : "bg-zinc-500"
                 }`}
               />
-              <h2 className="text-[20px] font-[750] tracking-tight">
-                {status.enabled ? (
-                  <span className="text-emerald-400">BOT LIGADO — EM OPERAÇÃO</span>
-                ) : (
-                  <span className="text-rose-400">BOT DESLIGADO — PAUSADO</span>
-                )}
+              <h2 className="text-[16px] sm:text-[17px] font-[780] tracking-tight text-[var(--ink)]">
+                {status.enabled ? "Robô em Operação" : "Robô Pausado"}
               </h2>
+              <span
+                className={`tag text-[10.5px] font-mono font-bold ${
+                  restrictedAccounts.length > 0
+                    ? "tag-bad"
+                    : status.enabled
+                      ? "tag-ok"
+                      : ""
+                }`}
+              >
+                {restrictedAccounts.length > 0
+                  ? `${restrictedAccounts.length} RESTRITA`
+                  : status.enabled
+                    ? `${healthyCount}/${accounts.length} SAUDÁVEIS`
+                    : "DESLIGADO"}
+              </span>
             </div>
 
-            <p className="text-[13px] text-[var(--ink-2)] mt-1">
-              {accounts.length === 0 ? (
-                <span className="text-amber-400 font-semibold">
-                  ⚠️ O robô não opera sem uma conta conectada. Adicione pelo menos uma conta abaixo.
-                </span>
-              ) : status.enabled ? (
-                `🟢 ${accounts.length} conta(s) monitorada(s) · Aquecimento humano e filtros ativos.`
-              ) : (
-                "🔴 Bot pausado. Nenhuma ação será realizada até você ligar."
-              )}
+            <p className="text-[12.5px] text-[var(--ink-2)] mt-0.5 truncate max-w-[70ch]">
+              {accounts.length === 0
+                ? "Adicione sua primeira conta na aba Minhas Contas para começar."
+                : humanSession
+                  ? humanSession.stateDescription
+                  : status.enabled
+                    ? `Monitorando ${accounts.length} conta(s) no ritmo humano de sessões curtas.`
+                    : "Nenhuma ação automática será executada enquanto estiver desligado."}
             </p>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3 ml-auto">
+        <div className="flex flex-wrap items-center gap-2 lg:ml-auto shrink-0">
           <button
             type="button"
-            className="btn btn-glass"
-            onClick={() => setFiltersOpen(true)}
-            title="Configurar palavras-chave e alvos de interação do bot"
+            onClick={async () => {
+              const nextAction = humanSession?.state === "SESSION_ACTIVE" ? "pocket" : "start_session";
+              await fetch("/api/automation/warmup/run", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ action: nextAction, durationMinutes: 10 }),
+              });
+              toast.show(
+                nextAction === "start_session"
+                  ? "📱 Sessão humana de 10 minutos iniciada!"
+                  : "📵 Celular guardado no bolso (pausa humana)."
+              );
+              await refresh();
+            }}
+            disabled={accounts.length === 0 || restrictedAccounts.length > 0}
+            className="btn btn-sm btn-glass"
+            title="Iniciar ou pausar manualmente uma sessão curta de navegação no celular"
           >
-            🎯 Filtros de Alvo & Interação
+            {humanSession?.state === "SESSION_ACTIVE" ? "📵 Guardar no Bolso" : "📱 Sessão 10m"}
           </button>
 
-          <button
-            type="button"
-            className="btn btn-glass"
-            onClick={() => setCadenceModalOpen(true)}
-            title="Configurar intervalos quebrados, pausas de almoço e sono biológico"
-          >
-            ⏰ Ritmo & Pausas
-          </button>
-
-          {/* INTERRUPTOR CLARO: POSTAR MÍDIAS DO DRIVE */}
           <button
             type="button"
             onClick={toggleDrivePosting}
             disabled={busy === "toggle_drive_posting"}
-            className={`px-3.5 py-1.5 rounded-xl text-[12px] font-[700] flex items-center gap-2 border transition-all cursor-pointer shadow-md select-none ${
+            className={`btn btn-sm border ${
               drivePostingEnabled
-                ? "bg-emerald-950/60 border-emerald-500/60 text-emerald-300 hover:bg-emerald-900/70 shadow-emerald-950/30"
-                : "bg-zinc-900/90 border-amber-500/50 text-amber-300 hover:bg-zinc-800"
+                ? "bg-emerald-950/50 border-emerald-500/50 text-emerald-300"
+                : "btn-glass text-amber-300 border-amber-500/30"
             }`}
-            title="Clique para alternar entre publicar fotos/vídeos do Drive ou apenas aquecer a conta"
+            title="Alternar postagem automática de fotos e vídeos do Drive"
           >
-            <span className="text-[13px]">{drivePostingEnabled ? "▶️" : "⏸️"}</span>
-            <div className="flex flex-col text-left leading-none">
-              <span className="text-[9.5px] text-[var(--muted)] uppercase tracking-wider font-mono">
-                Mídias Drive
-              </span>
-              <span className="text-[11.5px] font-[750]">
-                {drivePostingEnabled ? "Postar: Ligado" : "Postar: Pausado"}
-              </span>
-            </div>
-            <span
-              className={`size-2 rounded-full transition-all ${
-                drivePostingEnabled
-                  ? "bg-emerald-400 shadow-[0_0_8px_#10b981] animate-pulse"
-                  : "bg-amber-400 shadow-[0_0_6px_#f59e0b]"
-              }`}
-            />
+            <span>{drivePostingEnabled ? "▶️" : "⏸️"}</span>
+            <span>Drive: {drivePostingEnabled ? "Postando" : "Pausado"}</span>
           </button>
 
-          {/* BOTÃO COMPACTO ARREDONDADO (LIGADO / DESLIGADO) */}
           <button
             type="button"
             onClick={toggleMasterEngine}
             disabled={busy === "toggle_master"}
-            className={`px-3.5 py-1.5 rounded-full text-[12.5px] font-[650] flex items-center gap-2 border transition-all cursor-pointer shadow-sm select-none ${
+            className={`btn btn-sm font-[700] px-4 ${
               status.enabled
-                ? "bg-emerald-950/40 border-emerald-500/50 text-emerald-300 hover:bg-emerald-900/50 shadow-emerald-950/20"
-                : "bg-rose-950/40 border-rose-500/50 text-rose-300 hover:bg-rose-900/50 shadow-rose-950/20"
+                ? "bg-rose-600/90 hover:bg-rose-500 text-white border-transparent"
+                : "btn-primary"
             }`}
-            title={status.enabled ? "Bot ativo. Clique para desligar." : "Bot desligado. Clique para ligar."}
           >
-            <span
-              className={`size-2 rounded-full transition-all ${
-                status.enabled
-                  ? "bg-emerald-400 shadow-[0_0_8px_#34d399] animate-pulse"
-                  : "bg-rose-500 shadow-[0_0_8px_#f43f5e]"
-              }`}
-            />
-            <span>{status.enabled ? "Ligado" : "Desligado"}</span>
+            {status.enabled ? "⏸️ Desligar Robô" : "⚡ Ligar Robô"}
           </button>
         </div>
       </section>
 
       {/* ============================================================== */}
-      {/* 1.5 CONSOLE VISUAL DE OPERAÇÕES EM TEMPO REAL (MISSION CONTROL) */}
+      {/* 2. ALERTA DE EMERGÊNCIA DO DISJUNTOR (SÓ APARECE SE RESTRITO)  */}
       {/* ============================================================== */}
-      <section className="liquid-glass glass-card panel-pad w-full relative overflow-hidden border border-[var(--line)]" data-glass>
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--line)] pb-3">
-          <div className="flex items-center gap-2.5">
-            <span
-              className={`size-2.5 rounded-full ${
-                status.enabled ? "bg-emerald-500 shadow-[0_0_10px_#10b981] animate-ping" : "bg-zinc-600"
-              }`}
-            />
-            <h3 className="text-[15px] font-[750] tracking-tight text-[var(--ink)] flex items-center gap-2">
-              <span>🖥️</span> Console de Missão do Bot — Ações em Tempo Real
-            </h3>
-            {focusedAccount && (
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-sky-500/15 text-sky-300 border border-sky-500/30">
-                <span>🎯</span> Foco: @{focusedAccount.username}
-                <button
-                  type="button"
-                  onClick={() => setFocusedAccountId(null)}
-                  className="ml-1 text-sky-400 hover:text-white"
-                  title="Voltar ao Radar Global Multicontas"
-                >
-                  ✕
-                </button>
-              </span>
-            )}
-            <span className="liquid-glass-chip px-2.5 py-0.5 text-[11px] font-semibold text-[var(--accent)]">
-              {status.enabled ? "LIVE TELEMETRY" : "IDLE"}
-            </span>
-            <span
-              className={`liquid-glass-chip px-2.5 py-0.5 text-[11px] font-semibold ${
-                !drivePostingEnabled
-                  ? "text-amber-400 border border-amber-500/30 bg-amber-950/30"
-                  : "text-purple-300 border border-purple-500/30 bg-purple-950/30"
-              }`}
-            >
-              {!drivePostingEnabled ? "🔥 APENAS AQUECIMENTO (VÍDEOS PAUSADOS)" : "🚀 AQUECIMENTO + VÍDEOS"}
-            </span>
-          </div>
-
-          <div className="flex items-center gap-3 text-[12px] text-[var(--ink-2)]">
-            {/* MINI GLOBO HOLOGRÁFICO COM PARTÍCULAS EMERGINDO */}
-            <div className="relative size-12 flex items-center justify-center shrink-0" title="Radar Holográfico do Bot">
-              {/* Esfera / Globo com rotação 3D */}
-              <div className="size-11 rounded-full border-2 border-emerald-400/60 bg-emerald-950/40 shadow-[0_0_15px_rgba(16,185,129,0.35)] relative flex items-center justify-center overflow-hidden">
-                <div className="absolute inset-0 rounded-full bg-[radial-gradient(circle_at_30%_30%,rgba(56,189,248,0.5),rgba(16,185,129,0.2),transparent)]" />
-                <div className="absolute inset-x-0 h-[1.5px] bg-emerald-400/70 top-1/2 -translate-y-1/2 shadow-[0_0_8px_#34d399]" />
-                <div className="absolute inset-y-0 w-[1.5px] bg-emerald-400/70 left-1/2 -translate-x-1/2 shadow-[0_0_8px_#34d399]" />
-                <div className="size-8 rounded-full border border-sky-400/50 animate-[spin_6s_linear_infinite]" />
-                <span className="text-[13px] relative z-10 select-none">🌐</span>
-              </div>
-
-              {/* Partículas / Pills que saem de dentro do globo e somem em 1.8s */}
-              {floatingPills.map((pill) => (
-                <div
-                  key={pill.id}
-                  className={`holo-pill-float absolute pointer-events-none z-30 px-2 py-0.5 rounded-full text-[10px] font-bold border shadow-lg flex items-center gap-1 whitespace-nowrap ${pill.color}`}
-                  style={{ top: "5%", left: "50%" }}
-                >
-                  <span>{pill.icon}</span>
-                  <span className="truncate max-w-[90px]">{pill.text}</span>
-                </div>
-              ))}
-            </div>
-
-            <div className="hidden sm:flex items-center gap-1.5">
-              <span className="font-mono text-[var(--muted)]">Ciclo:</span>
-              <span className="font-semibold text-emerald-400">8s (Jitter Quebrado)</span>
-            </div>
-          </div>
-        </div>
-
-        {/* Grade de Telemetria ao Vivo */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5 mt-3.5">
-          {/* Card 1: Conta em Foco */}
-          <div className="bg-[var(--sunken)]/60 rounded-xl p-3 border border-[var(--line)] flex flex-col justify-between">
-            <div>
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--muted)] flex items-center justify-between">
-                <span>{focusedAccount ? "🎯 Foco Exclusivo" : "Esteira Multi-Contas"}</span>
-                {focusedAccount ? (
-                  <button
-                    type="button"
-                    onClick={() => setFocusedAccountId(null)}
-                    className="text-[10px] font-mono text-sky-400 hover:underline cursor-pointer"
-                  >
-                    Voltar Global ✕
-                  </button>
-                ) : (
-                  <span className="text-[10px] font-mono text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20">
-                    {accounts.length} {accounts.length === 1 ? "Perfil" : "Perfis em Massa"}
-                  </span>
-                )}
-              </div>
-              <div className="mt-2 flex items-center gap-2.5">
-                <div
-                  className={`size-9 rounded-full border flex items-center justify-center font-bold text-[13px] ${
-                    activeAccount?.platform === "instagram"
-                      ? "bg-gradient-to-tr from-purple-900 to-pink-900 border-pink-500/40 text-pink-300"
-                      : activeAccount?.platform === "tiktok"
-                        ? "bg-zinc-900 border-cyan-500/40 text-cyan-300 shadow-[0_0_8px_rgba(6,182,212,0.2)]"
-                        : "bg-[var(--surface)] border-[var(--line)] text-[var(--accent)]"
-                  }`}
-                >
-                  {activeAccount?.platform === "instagram"
-                    ? "📸"
-                    : activeAccount?.platform === "tiktok"
-                      ? "🎵"
-                      : (activeAccount ? activeAccount.username.slice(0, 2).toUpperCase() : "X")}
-                </div>
-                <div className="min-w-0">
-                  <div className="font-[700] text-[13.5px] truncate text-[var(--ink)] flex items-center gap-1.5">
-                    <span>{activeAccount ? `@${activeAccount.username}` : "Nenhuma conta"}</span>
-                    <span className="text-[9.5px] uppercase font-mono px-1 rounded bg-[var(--surface)] border border-[var(--line)] text-[var(--muted)]">
-                      {activeAccount?.platform === "instagram" ? "Insta" : activeAccount?.platform === "tiktok" ? "TikTok" : "Twitter / X"}
-                    </span>
-                  </div>
-                  <div className="text-[11px] text-[var(--muted)] truncate">
-                    {focusedAccount
-                      ? "Modo Ativo: Seguindo + Próprio Perfil (Anti-Ban)"
-                      : (accounts.length > 1 ? `Rotacionando com +${accounts.length - 1} contas no mesmo bot` : (activeAccount?.display_name || "Perfil Ativo"))}
-                  </div>
-                </div>
-              </div>
-            </div>
-            <div className="mt-3 pt-2.5 border-t border-[var(--line)] text-[11px] flex items-center justify-between text-[var(--ink-2)]">
-              <span>Proxy / Rede:</span>
-              <span className="font-mono text-emerald-400 font-semibold truncate max-w-[150px]">
-                {activeAccount?.proxy_active && activeAccount?.proxy ? activeAccount.proxy : "IP Residencial Direto"}
-              </span>
-            </div>
-          </div>
-
-          {/* Card 2: Ação em Tempo Real */}
-          <div className="bg-[var(--sunken)]/60 rounded-xl p-3 border border-[var(--line)] flex flex-col justify-between">
-            <div>
-              <div className="flex items-center justify-between">
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--muted)]">
-                  Ação ao Vivo
-                </div>
-                <span className={`text-[10px] font-[750] px-2 py-0.5 rounded border uppercase tracking-wider ${actionBadge.bg}`}>
-                  {actionBadge.label}
-                </span>
-              </div>
-
-              <div className="mt-2 text-[13px] font-[650] text-[var(--ink)] leading-snug line-clamp-2">
-                {currentActionText}
-              </div>
-            </div>
-
-            {/* Barra de Progresso Animada */}
-            <div className="mt-3">
-              <div className="w-full bg-[var(--surface)] h-2 rounded-full overflow-hidden border border-[var(--line)]">
-                <div
-                  className={`h-full transition-all duration-700 ease-out ${
-                    status.enabled
-                      ? "bg-gradient-to-r from-sky-500 via-emerald-500 to-teal-400 animate-pulse w-full"
-                      : "bg-zinc-700 w-0"
-                  }`}
-                />
-              </div>
-
-              <div className="mt-2 flex items-center justify-between text-[11px] text-[var(--muted)] font-mono">
-                <span className="truncate text-sky-400">{filters.targetProfiles.split(",")[0] || "@elonmusk"}</span>
-                <span className="text-emerald-400 font-bold">Jitter Ativo</span>
-              </div>
-            </div>
-          </div>
-
-          {/* Card 3: Ritmo Humano & Pausas Biológicas */}
-          <div className="bg-[var(--sunken)]/60 rounded-xl p-3 border border-[var(--line)] flex flex-col justify-between">
-            <div>
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--muted)] flex items-center justify-between">
-                <span>Ciclo Circadiano & Ritmo</span>
-                <span className="text-emerald-400 font-mono text-[10.5px]">SP (GMT-3)</span>
-              </div>
-
-              <div className="mt-1.5">
-                <div className="text-[12.5px] font-[700] text-[var(--ink)] flex items-center gap-1.5 truncate">
-                  {bioState.label}
-                </div>
-                <div className="text-[11px] text-[var(--muted)] mt-0.5 truncate" title={bioState.description}>
-                  {bioState.description}
-                </div>
-              </div>
-            </div>
-
-            <div className="mt-2.5 pt-2 border-t border-[var(--line)] space-y-1 text-[11px]">
-              <div className="flex items-center justify-between text-[var(--ink-2)]">
-                <span>Likes:</span>
-                <span className="font-mono text-rose-400 font-semibold">1 a cada ~{cadence.likeCadenceMinMinutes}m - {cadence.likeCadenceMaxMinutes}m</span>
-              </div>
-              <div className="flex items-center justify-between text-[var(--ink-2)]">
-                <span>Retweets:</span>
-                <span className="font-mono text-teal-400 font-semibold">1 a cada ~{cadence.retweetCadenceMinMinutes}m - {cadence.retweetCadenceMaxMinutes}m</span>
-              </div>
-              <div className="flex items-center justify-between text-[var(--ink-2)]">
-                <span>Almoço:</span>
-                <span className="font-mono text-amber-400">{cadence.lunchPause.enabled ? `${cadence.lunchPause.start} às ${cadence.lunchPause.end}` : "Off"}</span>
-              </div>
-              <div className="flex items-center justify-between text-[var(--ink-2)]">
-                <span>Sono:</span>
-                <span className="font-mono text-indigo-400">{cadence.nightSleep.enabled ? `${cadence.nightSleep.start} às ${cadence.nightSleep.end}` : "Off"}</span>
-              </div>
-
-              <button
-                type="button"
-                className="btn btn-xs btn-glass w-full mt-1.5 text-[11px] font-[600]"
-                onClick={() => setCadenceModalOpen(true)}
-              >
-                ⏰ Ajustar Ritmo & Intervalos
-              </button>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* ============================================================== */}
-      {/* 1.55 BANNER DE ALERTA: RESTRIÇÃO / DISJUNTOR DO X ACIONADO     */}
-      {/* ============================================================== */}
-      {(() => {
-        const restrictedAccounts = accounts.filter(
-          (a) =>
-            a.status === "restricted" ||
-            a.status === "rate_limited" ||
-            a.status === "challenge" ||
-            Boolean(a.error_message?.toLowerCase().includes("restriç")) ||
-            Boolean(a.error_message?.toLowerCase().includes("disjuntor")) ||
-            Boolean(a.error_message?.toLowerCase().includes("rate limit"))
-        );
-
-        if (restrictedAccounts.length === 0) return null;
-
+      {restrictedAccounts.length > 0 && (() => {
         const primary = restrictedAccounts[0];
         return (
-          <section className="w-full rounded-2xl border-2 border-rose-500/60 bg-gradient-to-r from-rose-950/70 via-red-950/50 to-zinc-950 p-4 sm:p-5 shadow-2xl shadow-rose-950/40 relative overflow-hidden enter">
+          <section className="w-full rounded-2xl border-2 border-rose-500/60 bg-gradient-to-r from-rose-950/75 via-red-950/50 to-zinc-950 p-4 shadow-xl shadow-rose-950/30 enter">
             <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
-              <div className="flex items-start gap-3.5">
-                <div className="size-12 rounded-2xl bg-rose-500/20 text-rose-400 border border-rose-500/40 flex items-center justify-center text-[24px] shrink-0 animate-bounce">
+              <div className="flex items-start gap-3">
+                <div className="size-10 rounded-xl bg-rose-500/20 text-rose-400 border border-rose-500/40 flex items-center justify-center text-[20px] shrink-0">
                   🚨
                 </div>
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
-                    <h3 className="text-[16px] font-[800] text-rose-200 tracking-tight">
-                      RESTRIÇÃO DO X DETECTADA · DISJUNTOR ATIVADO
+                    <h3 className="text-[14.5px] font-[800] text-rose-200">
+                      Restrição do X detectada em @{primary.username} · Conta Protegida
                     </h3>
-                    <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-rose-500/30 text-rose-200 border border-rose-500/50 font-bold uppercase">
-                      Conta Protegida
-                    </span>
-                    <span className="text-[11px] font-mono font-bold text-rose-300">
-                      @{primary.username}
-                    </span>
+                    <span className="tag tag-bad font-mono text-[10px] uppercase">Disjuntor Ativado</span>
                   </div>
-                  <p className="text-[12.5px] text-rose-200/90 mt-1 max-w-[850px] leading-relaxed">
+                  <p className="text-[12px] text-rose-200/90 mt-1 max-w-[820px] leading-relaxed">
                     {primary.error_message ||
-                      "O Twitter/X bloqueou temporariamente ações de escrita (curtidas/comentários). O robô congelou a conta para evitar suspensão permanente."}
+                      "O Twitter/X bloqueou temporariamente ações de escrita. Ações foram congeladas para evitar suspensão permanente (24h–48h de repouso recomendados)."}
                   </p>
-                  <div className="mt-2 text-[11px] text-rose-300/80 flex flex-wrap items-center gap-3">
-                    <span>🛡️ <strong>Regra de Ouro:</strong> Nunca force ações durante a restrição para não agravar o bloqueio.</span>
-                    <span>⏱️ Período de desintoxicação algorítmica: 24h a 48h de silêncio.</span>
-                  </div>
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 shrink-0 w-full md:w-auto">
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
                 <button
                   type="button"
                   onClick={() => handleCheckAccount(primary)}
-                  className="btn btn-sm bg-rose-600 hover:bg-rose-500 text-white font-[700] border border-rose-400 shadow-md flex items-center gap-1.5"
+                  className="btn btn-sm bg-rose-600 hover:bg-rose-500 text-white font-[700] border-transparent"
                 >
-                  <span>🔬</span> Raio-X do X
+                  🔬 Raio-X do X
                 </button>
                 <button
                   type="button"
                   onClick={() => setRecoveryGuideOpen(true)}
-                  className="btn btn-sm btn-glass text-rose-200 font-[600] flex items-center gap-1.5"
+                  className="btn btn-sm btn-glass text-rose-200"
                 >
-                  <span>📖</span> Guia de Desbloqueio
+                  📖 Como Recuperar
                 </button>
                 <button
                   type="button"
                   onClick={async () => {
-                    if (confirm(`Deseja desativar o disjuntor de @${primary.username} e reabilitar a conta manualmente?`)) {
+                    if (confirm(`Desbloquear manualmente @${primary.username}? Use apenas após cumprir o repouso de 24h.`)) {
                       await fetch("/api/automation/accounts/check", {
                         method: "POST",
                         headers: { "Content-Type": "application/json" },
                         body: JSON.stringify({ accountIds: [primary.id], forceClearCooldown: true }),
                       });
-                      toast.show(`Disjuntor desativado. Conta @${primary.username} reabilitada.`);
+                      toast.show(`Disjuntor resetado para @${primary.username}.`);
                       await refresh();
                     }
                   }}
-                  className="btn btn-sm btn-ghost text-zinc-400 hover:text-white text-[11px]"
+                  className="btn btn-sm btn-ghost text-[var(--muted)]"
                 >
-                  Resetar Manualmente
+                  Resetar
                 </button>
               </div>
             </div>
@@ -1295,695 +1088,730 @@ export function AntidetectDashboard({ initialAccounts, initialStatus }: Props) {
       })()}
 
       {/* ============================================================== */}
-      {/* 1.58 CONTROLE DE SESSÕES HUMANAS (HUMAN FLOW ENGINE)          */}
+      {/* 3. RESUMO EXECUTIVO "AGORA NO BOT" (3 BLOCOS CLAROS E LIMPOS)  */}
       {/* ============================================================== */}
-      <section className="w-full rounded-2xl border border-sky-500/30 bg-gradient-to-r from-sky-950/40 via-zinc-950 to-zinc-900/60 p-4 sm:p-5 relative overflow-hidden">
-        <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2">
-              <span className="text-[18px]">📱</span>
-              <h3 className="text-[15px] font-[800] text-[var(--ink)] tracking-tight flex items-center gap-2">
-                <span>Motor de Sessões de Celular (Human Flow Engine)</span>
-                <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-300 border border-sky-500/30 font-bold uppercase">
-                  ANTI-DETECÇÃO 100%
-                </span>
-              </h3>
+      <section className="grid grid-cols-1 md:grid-cols-3 gap-3.5 w-full">
+        {/* Bloco 1: Ciclo Humano (Human Flow) */}
+        <div className="panel panel-pad flex flex-col justify-between gap-2.5">
+          <div className="flex items-center justify-between">
+            <span className="label uppercase tracking-wider text-[10.5px] font-[700]">
+              1. Ciclo de Celular
+            </span>
+            <span className="text-[10.5px] font-mono text-sky-400">SP (GMT-3)</span>
+          </div>
+
+          <div>
+            <div className="text-[14px] font-[750] text-[var(--ink)] truncate">
+              {humanSession ? humanSession.stateLabel : bioState.label}
             </div>
-            <p className="text-[12px] text-[var(--muted)] leading-relaxed">
+            <p className="text-[12px] text-[var(--ink-2)] mt-0.5 line-clamp-2">
               {humanSession
                 ? humanSession.stateDescription
-                : "Simula o comportamento estocástico real de celular: 3 a 5 aberturas espontâneas por dia, 90% do tempo em leitura/rolagem e celular guardado no bolso por 2 a 4 horas."}
+                : "3 a 5 sessões espontâneas por dia, 90% leitura orgânica e pausas longas no bolso."}
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="pt-2 border-t border-[var(--line)] flex items-center justify-between text-[11.5px]">
+            <span className="text-[var(--muted)]">
+              Sono {cadence.nightSleep.enabled ? `${cadence.nightSleep.start}–${cadence.nightSleep.end}` : "Off"}
+            </span>
             <button
               type="button"
-              onClick={async () => {
-                await fetch("/api/automation/warmup/run", {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({ action: "start_session", durationMinutes: 10 }),
-                });
-                toast.show("📱 Sessão de celular iniciada (10 min de navegação orgânica)");
-                await refresh();
-              }}
-              className="btn btn-sm btn-primary bg-sky-600 hover:bg-sky-500 text-white font-[700] flex items-center gap-1.5"
+              onClick={() => setCadenceModalOpen(true)}
+              className="text-[var(--accent)] font-[600] hover:underline cursor-pointer"
             >
-              <span>📱</span> Pegar Celular Agora (Sessão 10m)
-            </button>
-            <button
-              type="button"
-              onClick={async () => {
-                await fetch("/api/automation/warmup/run", {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({ action: "pocket" }),
-                });
-                toast.show("📵 Celular guardado no bolso. Pausa humana de 2h iniciada.");
-                await refresh();
-              }}
-              className="btn btn-sm btn-glass text-zinc-300 hover:text-white font-[600] flex items-center gap-1.5"
-            >
-              <span>📵</span> Guardar no Bolso (Pausa)
+              Ajustar horários →
             </button>
           </div>
         </div>
-      </section>
 
-      {/* ============================================================== */}
-      {/* 1.6 BANNER ULTRABRAIN: MODOS DE AÇÃO & ATRAÇÃO DE SEGUIDORES   */}
-      {/* ============================================================== */}
-      <section className="liquid-glass glass-card panel-pad w-full relative overflow-hidden border border-[var(--line)] space-y-4" data-glass>
-        <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4 border-b border-[var(--line)] pb-3.5">
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="text-[20px] animate-pulse">🧠</span>
-              <h3 className="text-[16px] font-[800] tracking-tight text-[var(--ink)] flex items-center gap-2">
-                <span>UltraBrain: Modos de Ação do Robô</span>
-                <span className="text-[10px] uppercase font-mono px-2 py-0.5 rounded-full bg-purple-500/20 text-purple-300 border border-purple-500/30 font-bold">
-                  ATRAÇÃO DE SEGUIDORES
-                </span>
-              </h3>
-            </div>
-            <p className="text-[12px] text-[var(--muted)] mt-0.5">
-              Alterne a velocidade, os pensamentos cognitivos e a intensidade de comentários para fazer o nicho começar a seguir seu perfil imediatamente.
-            </p>
-          </div>
-
-          <div className="flex items-center gap-2 text-[11px] font-mono">
-            <span className="text-[var(--muted)]">Modo Atual:</span>
-            <span className={`px-2.5 py-1 rounded-lg font-bold border ${ULTRABRAIN_PROFILES[ultraBrainMode].riskBadgeClass}`}>
-              {ULTRABRAIN_PROFILES[ultraBrainMode].badge}
+        {/* Bloco 2: Estratégia UltraBrain & Nicho */}
+        <div className="panel panel-pad flex flex-col justify-between gap-2.5">
+          <div className="flex items-center justify-between">
+            <span className="label uppercase tracking-wider text-[10.5px] font-[700]">
+              2. Estratégia & Alvos
+            </span>
+            <span className={`tag text-[10px] font-mono border ${ULTRABRAIN_PROFILES[ultraBrainMode].riskBadgeClass}`}>
+              {ULTRABRAIN_PROFILES[ultraBrainMode].riskLevel.split(" ")[0]}
             </span>
           </div>
-        </div>
 
-        {/* 4 Cards Interativos dos Modos */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          {(Object.keys(ULTRABRAIN_PROFILES) as UltraBrainMode[]).map((mKey) => {
-            const p = ULTRABRAIN_PROFILES[mKey];
-            const isSelected = ultraBrainMode === mKey;
-            return (
-              <div
-                key={mKey}
-                onClick={() => handleSwitchUltraBrainMode(mKey)}
-                className={`p-3.5 rounded-xl border transition-all cursor-pointer relative overflow-hidden flex flex-col justify-between ${
-                  isSelected
-                    ? `bg-gradient-to-b ${p.bgGradient} ${p.borderClass} shadow-lg ring-1 ring-purple-500/30`
-                    : "bg-[var(--sunken)]/50 border-[var(--line)] hover:bg-[var(--surface)] hover:border-zinc-700 opacity-75 hover:opacity-100"
-                }`}
-              >
-                <div>
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="text-[13px] font-[750] text-[var(--ink)] flex items-center gap-1.5">
-                      {p.badge}
-                    </span>
-                    <span className={`text-[9.5px] uppercase font-mono px-1.5 py-0.5 rounded border font-semibold ${p.riskBadgeClass}`}>
-                      {p.riskLevel.split(" ")[0]}
-                    </span>
-                  </div>
-
-                  <p className="text-[11px] text-[var(--muted)] mt-1.5 line-clamp-2">
-                    {p.tagline}
-                  </p>
-                </div>
-
-                <div className="mt-3 pt-2.5 border-t border-[var(--line)] space-y-1 text-[11px]">
-                  <div className="flex items-center justify-between text-[var(--ink-2)]">
-                    <span>Velocidade:</span>
-                    <span className="font-mono font-semibold text-[var(--ink)]">{p.actionsPerHour}</span>
-                  </div>
-                  <div className="flex items-center justify-between text-[var(--ink-2)]">
-                    <span>Atração Est.:</span>
-                    <span className={`font-mono font-bold ${p.colorClass}`}>{p.dailyFollowerEst}</span>
-                  </div>
-                </div>
-
-                {isSelected ? (
-                  <div className="mt-2.5 pt-1 text-[10.5px] font-bold text-center text-purple-300 flex items-center justify-center gap-1">
-                    <span className="size-1.5 rounded-full bg-purple-400 animate-ping" />
-                    <span>MODO ATIVO</span>
-                  </div>
-                ) : (
-                  <div className="mt-2.5 pt-1 text-[10.5px] text-center text-[var(--muted)] hover:text-white">
-                    Clique para ativar
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-
-        {/* Resumo da Estratégia Ativa */}
-        <div className="p-3.5 rounded-xl border border-[var(--line)] bg-[var(--sunken)]/60 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-[12px]">
-          <div className="space-y-0.5">
-            <div className="font-[750] text-[var(--ink)] flex flex-wrap items-center gap-2">
-              <span className="text-purple-400">⚡ Estratégia em Execução:</span>
-              <span>{ULTRABRAIN_PROFILES[ultraBrainMode].name}</span>
-              <span className="text-[10px] font-mono text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20 font-semibold">
-                Potência de Atração: {ULTRABRAIN_PROFILES[ultraBrainMode].followerAttractionPower}%
-              </span>
+          <div>
+            <div className="text-[14px] font-[750] text-[var(--ink)] flex items-center gap-1.5">
+              <span>{ULTRABRAIN_PROFILES[ultraBrainMode].badge}</span>
             </div>
-            <p className="text-[11.5px] text-[var(--muted)]">
-              {ULTRABRAIN_PROFILES[ultraBrainMode].strategyText}
+            <p className="text-[12px] text-[var(--ink-2)] mt-0.5 truncate">
+              {ULTRABRAIN_PROFILES[ultraBrainMode].actionsPerHour} ·{" "}
+              <strong className={ULTRABRAIN_PROFILES[ultraBrainMode].colorClass}>
+                {ULTRABRAIN_PROFILES[ultraBrainMode].dailyFollowerEst}
+              </strong>
             </p>
           </div>
 
-          <div className="shrink-0 flex items-center gap-2 w-full sm:w-auto">
-            {activeAccount && (
-              <button
-                type="button"
-                onClick={() => {
-                  setCommentTargetAccount(activeAccount);
-                  setCommentModalOpen(true);
-                }}
-                className="btn btn-sm btn-primary bg-purple-600 hover:bg-purple-500 text-white font-[700] shadow-md shadow-purple-600/30 flex items-center gap-1.5 w-full sm:w-auto justify-center"
-              >
-                <span>💬</span> Testar Comentário Agora
-              </button>
-            )}
+          <div className="pt-2 border-t border-[var(--line)] flex items-center justify-between text-[11.5px]">
+            <button
+              type="button"
+              onClick={() => setFiltersOpen(true)}
+              className="text-[var(--ink-2)] hover:text-[var(--ink)] cursor-pointer truncate max-w-[160px]"
+            >
+              🎯 Nicho: <strong>{filters.targetProfiles.split(",")[0] || "Hot"}</strong>
+            </button>
+            <button
+              type="button"
+              onClick={() => setWorkspaceTab("strategy")}
+              className="text-[var(--accent)] font-[600] hover:underline cursor-pointer shrink-0"
+            >
+              Alterar modo →
+            </button>
+          </div>
+        </div>
+
+        {/* Bloco 3: Frota & Ação Ao Vivo */}
+        <div className="panel panel-pad flex flex-col justify-between gap-2.5">
+          <div className="flex items-center justify-between">
+            <span className="label uppercase tracking-wider text-[10.5px] font-[700]">
+              3. Frota & Ação Agora
+            </span>
+            <div className="flex items-center gap-1.5 text-[10.5px] font-mono text-[var(--muted)]">
+              <span>𝕏 {xCount}</span>
+              {igCount > 0 && <span>· 📸 {igCount}</span>}
+              {ttCount > 0 && <span>· 🎵 {ttCount}</span>}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="relative size-9 flex items-center justify-center shrink-0">
+              <div className="size-9 rounded-full border border-emerald-400/50 bg-emerald-950/30 flex items-center justify-center text-[14px]">
+                🌐
+              </div>
+              {floatingPills.map((pill) => (
+                <div
+                  key={pill.id}
+                  className={`holo-pill-float absolute pointer-events-none z-30 px-2 py-0.5 rounded-full text-[10px] font-bold border shadow-lg whitespace-nowrap ${pill.color}`}
+                  style={{ top: "0%", left: "50%" }}
+                >
+                  {pill.icon} {pill.text}
+                </div>
+              ))}
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="text-[12.5px] font-[700] text-[var(--ink)] truncate">
+                {activeAccount ? `@${activeAccount.username}` : "Sem conta selecionada"}
+              </div>
+              <div className="text-[11.5px] text-[var(--ink-2)] truncate" title={currentActionText}>
+                {currentActionText}
+              </div>
+            </div>
+          </div>
+
+          <div className="pt-2 border-t border-[var(--line)] flex items-center justify-between text-[11.5px]">
+            <span className={`font-mono font-semibold ${actionBadge.bg} px-1.5 py-0.5 rounded border text-[10px]`}>
+              {actionBadge.label}
+            </span>
+            <button
+              type="button"
+              onClick={() => setWorkspaceTab("radar")}
+              className="text-[var(--accent)] font-[600] hover:underline cursor-pointer"
+            >
+              Ver Radar ({logs.length}) →
+            </button>
           </div>
         </div>
       </section>
 
       {/* ============================================================== */}
-      {/* 1.8 RIBBON DE PLATAFORMAS & MÉTRICAS (Linear / Vercel Style) */}
+      {/* 4. NAVEGAÇÃO POR ABAS ORGANIZADA (ZERO POLUIÇÃO VISUAL)        */}
       {/* ============================================================== */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 w-full">
-        <div className="liquid-glass rounded-xl p-3 border border-[var(--line)] flex items-center justify-between">
-          <div>
-            <div className="text-[10px] uppercase font-bold text-[var(--muted)] tracking-wider">Total de Perfis</div>
-            <div className="text-[19px] font-[800] text-[var(--ink)] mt-0.5">{totalCount}</div>
-          </div>
-          <div className="size-8 rounded-lg bg-[var(--sunken)] border border-[var(--line)] flex items-center justify-center text-[15px]">
-            🌐
-          </div>
-        </div>
+      <nav
+        className="flex items-center gap-1.5 p-1.5 rounded-2xl bg-[var(--surface)] border border-[var(--line)] overflow-x-auto"
+        aria-label="Seções do Bot"
+      >
+        {[
+          { id: "accounts" as const, icon: "👥", label: `Minhas Contas (${accounts.length})` },
+          { id: "radar" as const, icon: "📡", label: `Radar ao Vivo (${logs.length})` },
+          { id: "strategy" as const, icon: "🧠", label: "Estratégia & UltraBrain" },
+          { id: "checklist" as const, icon: "✅", label: "Checklist Completo do Bot" },
+        ].map((tab) => {
+          const isActive = workspaceTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setWorkspaceTab(tab.id)}
+              className={`px-4 py-2 rounded-xl text-[13px] font-[650] transition-all flex items-center gap-2 whitespace-nowrap cursor-pointer ${
+                isActive
+                  ? "bg-[var(--accent)] text-[var(--on-accent)] shadow-sm"
+                  : "text-[var(--ink-2)] hover:text-[var(--ink)] hover:bg-[var(--sunken)]"
+              }`}
+            >
+              <span>{tab.icon}</span>
+              <span>{tab.label}</span>
+            </button>
+          );
+        })}
+      </nav>
 
-        <div className="liquid-glass rounded-xl p-3 border border-[var(--line)] flex items-center justify-between">
-          <div>
-            <div className="text-[10px] uppercase font-bold text-[var(--muted)] tracking-wider">Twitter / X</div>
-            <div className="text-[19px] font-[800] text-sky-400 mt-0.5">
-              {accounts.filter((a) => (a.platform || "x") === "x").length}
+      {/* ============================================================== */}
+      {/* 5. CONTEÚDO DA ABA ATIVA                                       */}
+      {/* ============================================================== */}
+
+      {workspaceTab === "accounts" && (
+        <div className="space-y-3 enter">
+          {/* Barra de Ferramentas Limpa */}
+          <div className="panel panel-pad w-full flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div className="w-full sm:w-[220px]">
+                <input
+                  type="text"
+                  className="input h-9 text-[13px] pl-3 w-full"
+                  placeholder="Buscar @conta, email ou proxy..."
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                />
+              </div>
+
+              {/* Filtro por Plataforma */}
+              <div className="flex items-center gap-1 p-1 rounded-xl bg-[var(--sunken)] border border-[var(--line)] overflow-x-auto">
+                {[
+                  { id: "all" as const, label: `Todas (${accounts.length})` },
+                  { id: "x" as const, label: `𝕏 (${xCount})` },
+                  { id: "instagram" as const, label: `📸 IG (${igCount})` },
+                  { id: "tiktok" as const, label: `🎵 TT (${ttCount})` },
+                ].map((pt) => (
+                  <button
+                    key={pt.id}
+                    type="button"
+                    onClick={() => setSelectedPlatformTab(pt.id)}
+                    className={`px-2.5 py-1 rounded-lg text-[12px] font-[650] transition-all cursor-pointer whitespace-nowrap ${
+                      selectedPlatformTab === pt.id
+                        ? "bg-[var(--surface)] text-[var(--ink)] shadow-sm border border-[var(--line)]"
+                        : "text-[var(--muted)] hover:text-[var(--ink)]"
+                    }`}
+                  >
+                    {pt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {selectedCount > 0 && (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-glass"
+                    onClick={handleOpenChromeSelected}
+                    disabled={busy !== null}
+                  >
+                    <IconExterno size={13} /> Abrir ({selectedCount})
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost text-[var(--bad)]"
+                    onClick={handleDeleteSelected}
+                  >
+                    Excluir ({selectedCount})
+                  </button>
+                </>
+              )}
+
+              <button
+                type="button"
+                className="btn btn-sm btn-glass"
+                onClick={async () => {
+                  const targets = selectedCount > 0 ? Array.from(selectedIds) : accounts.map((a) => a.id);
+                  if (targets.length === 0) return;
+                  setBusy("check_all");
+                  try {
+                    const res = await fetch("/api/automation/accounts/check", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ accountIds: targets }),
+                    });
+                    const data = await res.json();
+                    const rest = (data.results || []).filter((r: any) => r.isRestricted).length;
+                    toast.show(
+                      rest > 0
+                        ? `🚨 Atenção: ${rest} conta(s) com restrição detectada!`
+                        : `✅ Raio-X concluído: ${targets.length} conta(s) 100% saudáveis!`
+                    );
+                    await refresh();
+                  } finally {
+                    setBusy(null);
+                  }
+                }}
+                disabled={accounts.length === 0 || busy === "check_all"}
+                title="Verificar se alguma conta tomou bloqueio ou restrição no X"
+              >
+                {busy === "check_all" ? "⏳ Checando..." : "🔬 Raio-X Saúde"}
+              </button>
+
+              <a
+                href="/api/oauth/x/authorize"
+                className="btn btn-sm btn-glass text-sky-400 border-sky-500/30"
+                title="Autorizar conta do X com 1 clique oficial"
+              >
+                🔗 OAuth 1-Clique
+              </a>
+
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                onClick={() => setManualModalOpen(true)}
+              >
+                + Conectar Conta
+              </button>
+
+              <button
+                type="button"
+                className="btn btn-sm btn-glass"
+                onClick={() => setImportOpen(true)}
+              >
+                Importar Lote
+              </button>
+
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                onClick={() => setSettingsOpen(true)}
+                title="Configurações Globais do Browser e Cookies"
+              >
+                ⚙️
+              </button>
             </div>
           </div>
-          <div className="size-8 rounded-lg bg-sky-500/10 border border-sky-500/20 flex items-center justify-center text-[14px] font-bold text-sky-400">
-            𝕏
-          </div>
-        </div>
 
-        <div className="liquid-glass rounded-xl p-3 border border-[var(--line)] flex items-center justify-between">
-          <div>
-            <div className="text-[10px] uppercase font-bold text-[var(--muted)] tracking-wider">Instagram</div>
-            <div className="text-[19px] font-[800] text-pink-400 mt-0.5">
-              {accounts.filter((a) => a.platform === "instagram").length}
-            </div>
-          </div>
-          <div className="size-8 rounded-lg bg-pink-500/10 border border-pink-500/20 flex items-center justify-center text-[14px]">
-            📸
-          </div>
-        </div>
+          {/* Tabela Limpa de 7 Colunas (Sem Scroll Horizontal Excessivo) */}
+          <div className="panel overflow-hidden border border-[var(--line)] w-full">
+            <div className="overflow-x-auto w-full">
+              <table className="w-full text-left border-collapse text-[12.5px]">
+                <thead>
+                  <tr className="border-b border-[var(--line)] bg-[var(--sunken)] font-[650] text-[var(--ink-2)] select-none">
+                    <th className="p-3 w-10 text-center">
+                      <input
+                        type="checkbox"
+                        className="cursor-pointer"
+                        checked={selectedCount === filteredAccounts.length && filteredAccounts.length > 0}
+                        onChange={toggleSelectAll}
+                      />
+                    </th>
+                    <th className="p-3 min-w-[200px]">Conta & Autenticação</th>
+                    <th className="p-3 min-w-[120px] text-center">Saúde</th>
+                    <th className="p-3 min-w-[150px]">Rede / Proxy</th>
+                    <th className="p-3 min-w-[240px]">O que está fazendo</th>
+                    <th className="p-3 min-w-[130px] text-center">Credenciais</th>
+                    <th className="p-3 min-w-[210px] text-right">Ações</th>
+                  </tr>
+                </thead>
 
-        <div className="liquid-glass rounded-xl p-3 border border-[var(--line)] flex items-center justify-between">
-          <div>
-            <div className="text-[10px] uppercase font-bold text-[var(--muted)] tracking-wider">TikTok</div>
-            <div className="text-[19px] font-[800] text-cyan-400 mt-0.5">
-              {accounts.filter((a) => a.platform === "tiktok").length}
-            </div>
-          </div>
-          <div className="size-8 rounded-lg bg-cyan-500/10 border border-cyan-500/20 flex items-center justify-center text-[14px]">
-            🎵
-          </div>
-        </div>
-      </div>
-
-      {/* ============================================================== */}
-      {/* 2. BARRA DE FERRAMENTAS: BUSCA + PLATAFORMAS + BOTÕES          */}
-      {/* ============================================================== */}
-      <div className="liquid-glass glass-card panel-pad w-full flex flex-col sm:flex-row flex-wrap items-center justify-between gap-3" data-glass>
-        <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
-          <div className="relative w-full sm:w-[220px]">
-            <input
-              type="text"
-              className="input h-9 text-[13px] pl-3 w-full"
-              placeholder="Buscar conta ou proxy..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
-          </div>
-
-          {/* SELETOR DE ABAS DE PLATAFORMAS */}
-          <div className="flex items-center gap-1 p-1 rounded-xl bg-[var(--sunken)] border border-[var(--line)] overflow-x-auto max-w-full">
-            <button
-              type="button"
-              onClick={() => setSelectedPlatformTab("all")}
-              className={`px-3 py-1 rounded-lg text-[12px] font-[650] transition-all cursor-pointer whitespace-nowrap ${
-                selectedPlatformTab === "all"
-                  ? "bg-[var(--surface)] text-[var(--ink)] shadow-sm border border-[var(--line)]"
-                  : "text-[var(--muted)] hover:text-[var(--ink)]"
-              }`}
-            >
-              Todas ({accounts.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setSelectedPlatformTab("x")}
-              className={`px-3 py-1 rounded-lg text-[12px] font-[650] transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
-                selectedPlatformTab === "x"
-                  ? "bg-zinc-900 text-white shadow-sm border border-zinc-700"
-                  : "text-[var(--muted)] hover:text-[var(--ink)]"
-              }`}
-            >
-              <span>𝕏</span> Twitter ({accounts.filter((a) => (a.platform || "x") === "x").length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setSelectedPlatformTab("instagram")}
-              className={`px-3 py-1 rounded-lg text-[12px] font-[650] transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
-                selectedPlatformTab === "instagram"
-                  ? "bg-gradient-to-r from-purple-900 to-pink-900 text-pink-200 shadow-sm border border-pink-500/40"
-                  : "text-[var(--muted)] hover:text-[var(--ink)]"
-              }`}
-            >
-              <span>📸</span> Instagram ({accounts.filter((a) => a.platform === "instagram").length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setSelectedPlatformTab("tiktok")}
-              className={`px-3 py-1 rounded-lg text-[12px] font-[650] transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
-                selectedPlatformTab === "tiktok"
-                  ? "bg-zinc-900 text-cyan-300 shadow-sm border border-cyan-500/40"
-                  : "text-[var(--muted)] hover:text-[var(--ink)]"
-              }`}
-            >
-              <span>🎵</span> TikTok ({accounts.filter((a) => a.platform === "tiktok").length})
-            </button>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 ml-auto">
-          <button
-            type="button"
-            className="btn btn-sm btn-glass"
-            onClick={handleOpenChromeSelected}
-            disabled={selectedCount === 0 || busy !== null}
-            title="Abre as contas selecionadas em janelas isoladas"
-          >
-            <IconExterno size={14} /> Open browser
-          </button>
-
-          <button
-            type="button"
-            className="btn btn-sm btn-ghost text-[var(--bad)]"
-            onClick={handleDeleteSelected}
-            disabled={selectedCount === 0}
-            title="Excluir contas selecionadas"
-          >
-            Trash can
-          </button>
-
-          <a
-            href="/api/oauth/x/authorize"
-            className="btn btn-sm btn-primary bg-sky-500 hover:bg-sky-400 text-white font-[600] flex items-center gap-1.5 shadow-md shadow-sky-500/20"
-            title="Conectar sua conta do X com 1 clique oficial (sem precisar de F12 ou copiar tokens)"
-          >
-            <span>🔗</span> Conectar X Oficial (1-Clique)
-          </a>
-
-          <button
-            type="button"
-            className="btn btn-sm btn-primary"
-            onClick={() => setManualModalOpen(true)}
-            title="Adicionar uma conta manualmente (sem precisar de Client ID)"
-          >
-            + Conectar Manual
-          </button>
-
-          <button
-            type="button"
-            className="btn btn-sm btn-glass"
-            onClick={() => setImportOpen(true)}
-          >
-            + Importar em Lote
-          </button>
-
-          <button
-            type="button"
-            className="btn btn-sm btn-glass"
-            onClick={() => setSettingsOpen(true)}
-          >
-            ⚙️ Settings
-          </button>
-        </div>
-      </div>
-
-      {/* ============================================================== */}
-      {/* 3. RESUMO DOS FILTROS DO NICHO ATIVOS                          */}
-      {/* ============================================================== */}
-      <div className="sunken w-full px-4 py-2.5 text-[12.5px] flex flex-wrap items-center justify-between gap-2 border border-[var(--line)]">
-        <div className="flex items-center gap-2 truncate">
-          <span className="font-[650] text-[var(--accent)]">🎯 Alvos Ativos:</span>
-          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-rose-500/10 text-rose-400 border border-rose-500/20 font-bold">NICHO HOT</span>
-          <span className="truncate text-[var(--ink-2)]">
-            Palavras: <strong>{filters.keywords}</strong> · Perfis: <strong>{filters.targetProfiles}</strong>
-          </span>
-        </div>
-        <div className="flex items-center gap-2 text-[11.5px] text-[var(--muted)] shrink-0">
-          {filters.autoLike && <span className="tag tag-green">Curtir</span>}
-          {filters.autoBookmark && <span className="tag tag-blue">Guardar</span>}
-          {filters.autoRetweet && <span className="tag tag-purple">Retweetar</span>}
-          {filters.autoVisitProfile && <span className="tag tag-gray">Visitar</span>}
-          <button
-            type="button"
-            onClick={() => setFiltersOpen(true)}
-            className="text-[var(--accent)] font-[600] hover:underline ml-1"
-          >
-            Editar Filtros
-          </button>
-        </div>
-      </div>
-
-      {/* ============================================================== */}
-      {/* 4. TABELA DE CONTAS MULTI-PERFIL                               */}
-      {/* ============================================================== */}
-      <div className="panel overflow-hidden border border-[var(--line)] w-full">
-        <div className="overflow-x-auto w-full">
-          <table className="w-full text-left border-collapse text-[12.5px]">
-            <thead>
-              <tr className="border-b border-[var(--line)] bg-[var(--sunken)] font-[620] text-[var(--ink-2)] select-none">
-                <th className="p-3 w-10 text-center">
-                  <input
-                    type="checkbox"
-                    className="cursor-pointer"
-                    checked={selectedCount === filteredAccounts.length && filteredAccounts.length > 0}
-                    onChange={toggleSelectAll}
-                  />
-                </th>
-                <th className="p-3 w-12 text-center">STT</th>
-                <th className="p-3 w-14 text-center select-none" title="Dados e Diagnóstico da Conta">⋯</th>
-                <th className="p-3 min-w-[130px]">Plataforma</th>
-                <th className="p-3 min-w-[150px]">Username</th>
-                <th className="p-3 min-w-[130px]">Display Name</th>
-                <th className="p-3 min-w-[110px]">Phone</th>
-                <th className="p-3 min-w-[140px]">Password</th>
-                <th className="p-3 min-w-[180px]">Email</th>
-                <th className="p-3 min-w-[140px]">Email Password</th>
-                <th className="p-3 min-w-[140px]">Proxy</th>
-                <th className="p-3 min-w-[90px] text-center">Status</th>
-                <th className="p-3 min-w-[200px]">Ação ao Vivo</th>
-              </tr>
-            </thead>
-
-            <tbody className="divide-y divide-[var(--line)]">
-              {filteredAccounts.length === 0 ? (
-                <tr>
-                  <td colSpan={13} className="p-8 text-center text-[var(--ink-2)]">
-                    Nenhuma conta cadastrada nesta visualização. Clique em <strong>+ Conectar Manual</strong> para adicionar sua conta.
-                  </td>
-                </tr>
-              ) : (
-                filteredAccounts.map((acc, index) => {
-                  const isSelected = selectedIds.has(acc.id);
-                  const isPasswordVisible = visiblePasswords[acc.id] || false;
-                  const isEmailPasswordVisible = visibleEmailPasswords[acc.id] || false;
-
-                  return (
-                    <tr
-                      key={acc.id}
-                      onContextMenu={(e) => handleContextMenu(e, acc)}
-                      className={`transition-colors hover:bg-[var(--sunken)] ${
-                        focusedAccountId === acc.id
-                          ? "border-l-4 border-l-sky-500 bg-sky-950/20"
-                          : isSelected
-                            ? "bg-[color-mix(in_oklab,var(--accent)_8%,transparent)]"
-                            : ""
-                      }`}
-                    >
-                      <td className="p-3 text-center">
-                        <input
-                          type="checkbox"
-                          className="cursor-pointer"
-                          checked={isSelected}
-                          onChange={() => toggleSelectOne(acc.id)}
-                        />
-                      </td>
-
-                      <td className="p-3 text-center num text-[var(--muted)]">
-                        {index + 1}
-                      </td>
-
-                      <td className="p-3 text-center">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setDiagnosticAccount(acc);
-                          }}
-                          className="btn btn-xs btn-ghost border border-[var(--line)] hover:border-sky-500 hover:text-sky-400 font-bold px-2 py-0.5 rounded-lg text-[13px] transition-colors"
-                          title="Ver Dados & Diagnóstico Completo da Conta"
-                        >
-                          ⋯
-                        </button>
-                      </td>
-
-                      {/* PLATAFORMA BADGE */}
-                      <td className="p-3 whitespace-nowrap">
-                        {acc.platform === "instagram" ? (
-                          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[11px] font-[700] bg-gradient-to-r from-purple-900/40 via-pink-900/40 to-amber-900/40 border border-pink-500/30 text-pink-300">
-                            <span>📸</span> Instagram
-                          </span>
-                        ) : acc.platform === "tiktok" ? (
-                          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[11px] font-[700] bg-zinc-900 border border-cyan-500/40 text-cyan-300 shadow-[0_0_8px_rgba(6,182,212,0.15)]">
-                            <span>🎵</span> TikTok
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[11px] font-[700] bg-zinc-900 border border-zinc-700 text-zinc-200">
-                            <span>𝕏</span> Twitter
-                          </span>
-                        )}
-                      </td>
-
-                      <td className="p-3 font-[600] text-[var(--ink)]">
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => setFocusedAccountId(focusedAccountId === acc.id ? null : acc.id)}
-                            className="hover:text-sky-400 font-[700] cursor-pointer flex items-center gap-1.5 transition-colors text-left"
-                            title="Clique para alternar o foco do Radar nesta conta"
-                          >
-                            <span>@{acc.username}</span>
-                            {focusedAccountId === acc.id && (
-                              <span className="size-2 rounded-full bg-sky-400 animate-pulse" title="Em foco no Radar" />
-                            )}
-                          </button>
-                          {!acc.auth_token && acc.access_token === "placeholder" && (
-                            <span
-                              className="text-[10px] text-amber-400 font-normal cursor-pointer hover:underline"
-                              onClick={() => {
-                                setEditingTokenAccount(acc);
-                                setTokenModalOpen(true);
-                              }}
-                              title="Clique para adicionar auth_token e habilitar ações reais"
-                            >
-                              [sem token]
-                            </span>
-                          )}
-                        </div>
-                      </td>
-
-                      <td className="p-3 text-[var(--ink-2)] truncate max-w-[140px]">
-                        {acc.display_name || "-"}
-                      </td>
-
-                      <td className="p-3 text-[var(--muted)]">
-                        {acc.phone || "-"}
-                      </td>
-
-                      <td className="p-3">
-                        <div className="flex items-center gap-1.5">
-                          <span className="font-mono text-[12px]">
-                            {acc.account_password
-                              ? isPasswordVisible
-                                ? acc.account_password
-                                : "••••••••"
-                              : "-"}
-                          </span>
-                          {acc.account_password && (
-                            <button
-                              type="button"
-                              className="text-[var(--muted)] hover:text-[var(--ink)]"
-                              onClick={() =>
-                                setVisiblePasswords((prev) => ({
-                                  ...prev,
-                                  [acc.id]: !isPasswordVisible,
-                                }))
-                              }
-                              title="Revelar/Ocultar Senha"
-                            >
-                              👁️
-                            </button>
-                          )}
-                        </div>
-                      </td>
-
-                      <td className="p-3 text-[var(--ink-2)] truncate max-w-[180px]">
-                        <div className="flex items-center gap-1.5">
-                          <span className="truncate">{acc.email || "-"}</span>
-                          {acc.email && (
-                            <button
-                              type="button"
-                              className="text-[var(--muted)] hover:text-[var(--ink)]"
-                              onClick={() => copyText(acc.email!, "Email")}
-                              title="Copiar Email"
-                            >
-                              📋
-                            </button>
-                          )}
-                        </div>
-                      </td>
-
-                      <td className="p-3">
-                        <div className="flex items-center gap-1.5">
-                          <span className="font-mono text-[12px]">
-                            {acc.email_password
-                              ? isEmailPasswordVisible
-                                ? acc.email_password
-                                : "••••••••"
-                              : "-"}
-                          </span>
-                          {acc.email_password && (
-                            <button
-                              type="button"
-                              className="text-[var(--muted)] hover:text-[var(--ink)]"
-                              onClick={() =>
-                                setVisibleEmailPasswords((prev) => ({
-                                  ...prev,
-                                  [acc.id]: !isEmailPasswordVisible,
-                                }))
-                              }
-                              title="Revelar/Ocultar Senha do Email"
-                            >
-                              👁️
-                            </button>
-                          )}
-                        </div>
-                      </td>
-
-                      <td className="p-3">
-                        {acc.proxy ? (
-                          <div className="flex items-center gap-2">
-                            <span
-                              className={`tag text-[11px] truncate max-w-[110px] ${
-                                acc.proxy_active ? "tag-green" : "tag-gray opacity-60"
-                              }`}
-                              title={acc.proxy}
-                            >
-                              {acc.proxy.replace(/https?:\/\//, "")}
-                            </span>
-                            <button
-                              type="button"
-                              className="text-[11px]"
-                              onClick={() => handleToggleProxy(acc)}
-                              title="Ligar/Desligar Proxy"
-                            >
-                              {acc.proxy_active ? "🟢" : "⚪"}
-                            </button>
-                          </div>
-                        ) : (
-                          <span className="text-[var(--muted)]">Sem proxy</span>
-                        )}
-                      </td>
-
-                      <td className="p-3 text-center">
-                        <span
-                          className={`tag text-[11px] uppercase font-[650] ${
-                            acc.status === "live"
-                              ? "tag-green"
-                              : acc.status === "warming"
-                              ? "tag-blue dot-live"
-                              : "tag-red"
-                          }`}
-                        >
-                          {acc.status || "LIVE"}
-                        </span>
-                      </td>
-
-                      <td className="p-3 text-[12px] text-[var(--ink-2)] truncate max-w-[240px]">
-                        <span className="truncate block" title={acc.current_action || "Aguardando próxima rotina"}>
-                          {acc.current_action || "Aguardando rotina..."}
-                        </span>
+                <tbody className="divide-y divide-[var(--line)]">
+                  {filteredAccounts.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="p-10 text-center text-[var(--ink-2)]">
+                        Nenhuma conta encontrada. Clique em <strong>+ Conectar Conta</strong> para adicionar seu perfil.
                       </td>
                     </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
+                  ) : (
+                    filteredAccounts.map((acc) => {
+                      const isSelected = selectedIds.has(acc.id);
+                      const isCredOpen = credPopoverId === acc.id;
+                      const isRestricted =
+                        acc.status === "restricted" ||
+                        acc.status === "rate_limited" ||
+                        acc.status === "challenge" ||
+                        acc.status === "die";
+                      const hasAuth = Boolean(acc.auth_token) || (acc.access_token && acc.access_token !== "placeholder");
 
-      {/* ============================================================== */}
-      {/* 5. RADAR DE AÇÕES E LOGS AO VIVO                               */}
-      {/* ============================================================== */}
-      <section className="panel panel-pad w-full" aria-label="Radar de Ações">
-        <div className="flex items-baseline justify-between gap-3 border-b border-[var(--line)] pb-2.5">
-          <div className="flex items-center gap-2">
-            <span className="dot dot-live" style={{ color: "var(--ok)" }} />
-            <h3 className="h2 text-[14.5px]">Radar de Ações e Aquecimento ao Vivo</h3>
+                      return (
+                        <tr
+                          key={acc.id}
+                          onContextMenu={(e) => handleContextMenu(e, acc)}
+                          className={`transition-colors hover:bg-[var(--sunken)]/70 ${
+                            focusedAccountId === acc.id
+                              ? "border-l-4 border-l-sky-500 bg-sky-950/15"
+                              : isSelected
+                                ? "bg-[color-mix(in_oklab,var(--accent)_8%,transparent)]"
+                                : ""
+                          }`}
+                        >
+                          <td className="p-3 text-center">
+                            <input
+                              type="checkbox"
+                              className="cursor-pointer"
+                              checked={isSelected}
+                              onChange={() => toggleSelectOne(acc.id)}
+                            />
+                          </td>
+
+                          {/* Conta & Auth */}
+                          <td className="p-3">
+                            <div className="flex items-center gap-2.5">
+                              <span className="size-8 rounded-xl bg-[var(--sunken)] border border-[var(--line)] flex items-center justify-center text-[13px] font-bold shrink-0">
+                                {acc.platform === "instagram" ? "📸" : acc.platform === "tiktok" ? "🎵" : "𝕏"}
+                              </span>
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => setFocusedAccountId(focusedAccountId === acc.id ? null : acc.id)}
+                                    className="font-[750] text-[var(--ink)] hover:text-sky-400 cursor-pointer truncate"
+                                    title="Focar Radar nesta conta"
+                                  >
+                                    @{acc.username}
+                                  </button>
+                                  {focusedAccountId === acc.id && (
+                                    <span className="size-2 rounded-full bg-sky-400 animate-pulse" />
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-1.5 text-[11px] mt-0.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => openTokenModal(acc)}
+                                    className={`font-mono hover:underline cursor-pointer ${
+                                      hasAuth ? "text-emerald-400" : "text-amber-400"
+                                    }`}
+                                    title="Clique para editar auth_token / proxy"
+                                  >
+                                    {hasAuth ? "● Token Ativo" : "⚠ Inserir Token"}
+                                  </button>
+                                  {acc.display_name && (
+                                    <span className="text-[var(--muted)] truncate max-w-[110px]">
+                                      · {acc.display_name}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          </td>
+
+                          {/* Saúde */}
+                          <td className="p-3 text-center">
+                            <span
+                              className={`tag text-[10.5px] uppercase font-[700] ${
+                                isRestricted
+                                  ? "tag-bad"
+                                  : acc.status === "warming"
+                                    ? "tag-blue"
+                                    : "tag-ok"
+                              }`}
+                            >
+                              {isRestricted
+                                ? acc.status === "die"
+                                  ? "💀 Banida"
+                                  : "🚨 Restrita"
+                                : acc.status === "warming"
+                                  ? "🔥 Aquecendo"
+                                  : "● Ativa"}
+                            </span>
+                          </td>
+
+                          {/* Rede / Proxy */}
+                          <td className="p-3">
+                            {acc.proxy ? (
+                              <div className="flex items-center gap-1.5">
+                                <span
+                                  className={`tag text-[11px] truncate max-w-[120px] ${
+                                    acc.proxy_active ? "tag-ok" : "opacity-60"
+                                  }`}
+                                  title={acc.proxy}
+                                >
+                                  {acc.proxy.replace(/https?:\/\//, "")}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleProxy(acc)}
+                                  className="text-[11px] cursor-pointer"
+                                  title="Alternar Proxy"
+                                >
+                                  {acc.proxy_active ? "🟢" : "⚪"}
+                                </button>
+                              </div>
+                            ) : (
+                              <span className="text-[11.5px] text-[var(--muted)]">IP Direto</span>
+                            )}
+                          </td>
+
+                          {/* Ação Atual */}
+                          <td className="p-3 max-w-[260px]">
+                            <div className="text-[12px] text-[var(--ink-2)] truncate" title={acc.current_action || ""}>
+                              {acc.current_action || "Aguardando próxima sessão humana..."}
+                            </div>
+                          </td>
+
+                          {/* Credenciais (Popover Compacto) */}
+                          <td className="p-3 text-center relative">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setCredPopoverId(isCredOpen ? null : acc.id);
+                              }}
+                              className="btn btn-xs btn-glass text-[11.5px]"
+                            >
+                              🔐 Ver / Copiar
+                            </button>
+
+                            {isCredOpen && (
+                              <div
+                                onClick={(e) => e.stopPropagation()}
+                                className="absolute right-4 top-11 z-40 w-[250px] rounded-xl border border-[var(--line)] bg-[var(--surface)] shadow-2xl p-3 text-left space-y-2 text-[11.5px] enter"
+                              >
+                                <div className="flex items-center justify-between border-b border-[var(--line)] pb-1.5">
+                                  <span className="font-[700]">@{acc.username}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => setCredPopoverId(null)}
+                                    className="text-[var(--muted)] hover:text-[var(--ink)]"
+                                  >
+                                    ✕
+                                  </button>
+                                </div>
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-[var(--muted)]">Email:</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => copyText(acc.email || "", "Email")}
+                                    className="font-mono truncate max-w-[155px] hover:text-sky-400"
+                                  >
+                                    {acc.email || "-"} 📋
+                                  </button>
+                                </div>
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-[var(--muted)]">Senha:</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => copyText(acc.account_password || "", "Senha")}
+                                    className="font-mono hover:text-sky-400"
+                                  >
+                                    {acc.account_password ? "•••••••• 📋" : "-"}
+                                  </button>
+                                </div>
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-[var(--muted)]">Fone:</span>
+                                  <span className="font-mono">{acc.phone || "-"}</span>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setCredPopoverId(null);
+                                    openTokenModal(acc);
+                                  }}
+                                  className="btn btn-xs btn-primary w-full mt-1"
+                                >
+                                  🔑 Editar Token & Proxy
+                                </button>
+                              </div>
+                            )}
+                          </td>
+
+                          {/* Ações Rápidas Visíveis */}
+                          <td className="p-3 text-right">
+                            <div className="inline-flex items-center justify-end gap-1">
+                              <button
+                                type="button"
+                                onClick={() => handleCheckAccount(acc)}
+                                className="btn btn-xs btn-glass"
+                                title="Executar Raio-X de Restrições"
+                              >
+                                🔬
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setCommentTargetAccount(acc);
+                                  setCommentModalOpen(true);
+                                }}
+                                className="btn btn-xs btn-glass text-purple-300"
+                                title="Disparar Comentário Real"
+                              >
+                                💬
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setBrainModalAccount(acc)}
+                                className="btn btn-xs btn-glass text-sky-400"
+                                title="Abrir Cérebro Cognitivo"
+                              >
+                                🧠
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => handleContextMenu(e, acc)}
+                                className="btn btn-xs btn-ghost border border-[var(--line)] font-bold"
+                                title="Mais Opções (Diagnóstico, Retweet, Chrome, Excluir)"
+                              >
+                                ⋯
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
-          <span className="label num">Atualizando em tempo real</span>
         </div>
+      )}
 
-        <div className="mt-3 space-y-2 max-h-[260px] overflow-y-auto font-mono text-[11.5px] pr-1">
-          {logs.length === 0 ? (
-            <p className="text-[var(--muted)]">Nenhuma atividade registrada ainda. Clique em &quot;Aquecer Contas&quot; para iniciar.</p>
-          ) : (
-            logs.map((log) => {
-              const isUltraBrain = log.detail?.includes("[ULTRABRAIN") || log.action_type === "AUTO_COMMENT";
-              if (isUltraBrain) {
+      {workspaceTab === "radar" && (
+        <section className="panel panel-pad w-full space-y-3 enter" aria-label="Radar de Ações">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[var(--line)] pb-3">
+            <div className="flex items-center gap-2">
+              <span className="dot dot-live" style={{ color: "var(--ok)" }} />
+              <h3 className="h2 text-[15px]">Radar de Ações e Pensamentos ao Vivo</h3>
+              {focusedAccount && (
+                <button
+                  type="button"
+                  onClick={() => setFocusedAccountId(null)}
+                  className="tag tag-blue text-[11px] cursor-pointer"
+                >
+                  Foco: @{focusedAccount.username} ✕
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {[
+                { id: "all" as const, label: "Tudo" },
+                { id: "ultrabrain" as const, label: "🧠 UltraBrain" },
+                { id: "human" as const, label: "📱 Celular" },
+                { id: "alerts" as const, label: "🚨 Alertas" },
+              ].map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setRadarFilter(f.id)}
+                  className={`px-2.5 py-1 rounded-lg text-[11.5px] font-[650] cursor-pointer transition-colors ${
+                    radarFilter === f.id
+                      ? "bg-[var(--accent)] text-[var(--on-accent)]"
+                      : "bg-[var(--sunken)] text-[var(--muted)] hover:text-[var(--ink)]"
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+              <button type="button" onClick={() => refresh()} className="btn btn-xs btn-glass ml-1">
+                ↻ Atualizar
+              </button>
+            </div>
+          </div>
+
+          <div className="space-y-2 max-h-[420px] overflow-y-auto font-mono text-[11.5px] pr-1">
+            {(() => {
+              const filteredLogs = logs.filter((log) => {
+                if (radarFilter === "ultrabrain") {
+                  return Boolean(log.detail?.includes("[ULTRABRAIN") || log.action_type === "AUTO_COMMENT");
+                }
+                if (radarFilter === "human") {
+                  return Boolean(log.detail?.includes("SESSÃO CELULAR") || log.action_type.includes("SCROLL") || log.action_type.includes("PAUSE"));
+                }
+                if (radarFilter === "alerts") {
+                  return log.status === "FAILED" || log.action_type.includes("CIRCUIT_BREAKER");
+                }
+                return true;
+              });
+
+              if (filteredLogs.length === 0) {
                 return (
-                  <div
-                    key={log.id}
-                    className="p-2.5 rounded-xl border border-purple-500/40 bg-purple-950/20 shadow-sm flex flex-col gap-1 text-[12px] enter"
-                  >
-                    <div className="flex items-center justify-between text-[11px]">
-                      <div className="flex items-center gap-2">
-                        <span className="text-[var(--muted)] num">{fmtTime(log.created_at)}</span>
-                        <span className="font-bold text-purple-300 flex items-center gap-1">
-                          <span>🧠</span> PENSAMENTO ULTRABRAIN
-                        </span>
-                      </div>
-                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-300 border border-emerald-500/20 font-bold">
-                        ATRAÇÃO DE SEGUIDORES
-                      </span>
-                    </div>
-                    <div className="text-[var(--ink)] font-sans font-medium text-[12px] pl-1 border-l-2 border-purple-500/60 mt-0.5 leading-relaxed">
-                      {log.detail || log.error_message}
-                    </div>
-                  </div>
+                  <p className="text-[var(--muted)] py-6 text-center font-sans text-[13px]">
+                    Nenhum evento registrado neste filtro ainda. Inicie uma sessão humana ou faça um disparo teste.
+                  </p>
                 );
               }
 
-              return (
-                <div key={log.id} className="flex items-start gap-2 text-[var(--ink-2)] py-1 border-b border-[var(--line)]/40 last:border-0">
-                  <span className="text-[var(--muted)] num shrink-0">
-                    {fmtTime(log.created_at)}
-                  </span>
-                  <span
-                    className={`font-[600] shrink-0 ${
-                      log.status === "COMPLETED" ? "text-[var(--ok)]" : "text-[var(--warn)]"
-                    }`}
+              return filteredLogs.map((log) => {
+                const isAlert = log.status === "FAILED" || log.action_type.includes("CIRCUIT_BREAKER");
+                const isUltraBrain = log.detail?.includes("[ULTRABRAIN") || log.action_type === "AUTO_COMMENT";
+
+                if (isAlert) {
+                  return (
+                    <div
+                      key={log.id}
+                      className="p-3 rounded-xl border border-rose-500/40 bg-rose-950/20 flex flex-col gap-1 text-[12px]"
+                    >
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="font-bold text-rose-300">🚨 DISJUNTOR / ALERTA DO X</span>
+                        <span className="text-[var(--muted)] num">{fmtTime(log.created_at)}</span>
+                      </div>
+                      <div className="text-rose-200 font-sans leading-relaxed">{log.detail || log.error_message}</div>
+                    </div>
+                  );
+                }
+
+                if (isUltraBrain) {
+                  return (
+                    <div
+                      key={log.id}
+                      className="p-3 rounded-xl border border-purple-500/35 bg-purple-950/20 flex flex-col gap-1 text-[12px]"
+                    >
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="font-bold text-purple-300">🧠 PENSAMENTO ULTRABRAIN</span>
+                        <span className="text-[var(--muted)] num">{fmtTime(log.created_at)}</span>
+                      </div>
+                      <div className="text-[var(--ink)] font-sans leading-relaxed">{log.detail || log.error_message}</div>
+                    </div>
+                  );
+                }
+
+                return (
+                  <div
+                    key={log.id}
+                    className="flex items-start gap-2.5 text-[var(--ink-2)] py-1.5 border-b border-[var(--line)]/40 last:border-0"
                   >
-                    [{log.action_type.toUpperCase()}]
-                  </span>
-                  <span className="truncate">{log.detail || log.error_message}</span>
-                </div>
-              );
-            })
-          )}
-        </div>
-      </section>
+                    <span className="text-[var(--muted)] num shrink-0">{fmtTime(log.created_at)}</span>
+                    <span className={`font-[650] shrink-0 ${log.status === "COMPLETED" ? "text-[var(--ok)]" : "text-[var(--warn)]"}`}>
+                      [{log.action_type.toUpperCase()}]
+                    </span>
+                    <span className="font-sans text-[12.5px]">{log.detail || log.error_message}</span>
+                  </div>
+                );
+              });
+            })()}
+          </div>
+        </section>
+      )}
+
+      {workspaceTab === "strategy" && (
+        <BotStrategyTab
+          ultraBrainMode={ultraBrainMode}
+          onSelectMode={handleSwitchUltraBrainMode}
+          filters={filters}
+          onOpenFilters={() => setFiltersOpen(true)}
+          onOpenCadence={() => setCadenceModalOpen(true)}
+          activeAccount={activeAccount}
+          onOpenCommentModal={(acc) => {
+            setCommentTargetAccount(acc);
+            setCommentModalOpen(true);
+          }}
+          onOpenRetweetModal={(acc) => {
+            setRetweetTargetAccount(acc);
+            setRetweetModalOpen(true);
+          }}
+        />
+      )}
+
+      {workspaceTab === "checklist" && (
+        <BotChecklistTab
+          onNavigateTab={(t) => setWorkspaceTab(t)}
+          onOpenModal={(m) => {
+            if (m === "filters") setFiltersOpen(true);
+            else if (m === "cadence") setCadenceModalOpen(true);
+            else if (m === "manual") setManualModalOpen(true);
+            else if (m === "settings") setSettingsOpen(true);
+            else if (m === "comment") {
+              if (activeAccount) {
+                setCommentTargetAccount(activeAccount);
+                setCommentModalOpen(true);
+              } else {
+                toast.show("Conecte uma conta primeiro para testar comentários.");
+                setWorkspaceTab("accounts");
+              }
+            }
+          }}
+        />
+      )}
 
       {/* ============================================================== */}
       {/* 6. MENU DE CONTEXTO (RIGHT-CLICK)                              */}
@@ -2068,12 +1896,11 @@ export function AntidetectDashboard({ initialAccounts, initialStatus }: Props) {
             type="button"
             className="w-full text-left px-3 py-2 rounded hover:bg-[var(--sunken)] flex items-center gap-2 transition-colors font-[600]"
             onClick={() => {
-              setEditingTokenAccount(contextMenu.account!);
-              setTokenModalOpen(true);
+              openTokenModal(contextMenu.account!);
               setContextMenu((prev) => ({ ...prev, visible: false }));
             }}
           >
-            <span>🔑</span> Inserir / Editar Auth Token
+            <span>🔑</span> Editar Token & Proxy
           </button>
 
           <button
@@ -2901,7 +2728,7 @@ export function AntidetectDashboard({ initialAccounts, initialStatus }: Props) {
 
                 <div>
                   <label className="label text-[12px]" htmlFor="t-ct0">
-                    ct0 (Opcional)
+                    ct0 (Cookie CSRF do X · Opcional)
                   </label>
                   <input
                     id="t-ct0"
@@ -2909,6 +2736,19 @@ export function AntidetectDashboard({ initialAccounts, initialStatus }: Props) {
                     placeholder="Ex: 1234567890abcdef..."
                     value={inputCt0}
                     onChange={(e) => setInputCt0(e.target.value)}
+                  />
+                </div>
+
+                <div>
+                  <label className="label text-[12px]" htmlFor="t-proxy">
+                    Proxy Residencial (Opcional)
+                  </label>
+                  <input
+                    id="t-proxy"
+                    className="input mt-1 font-mono text-[12px]"
+                    placeholder="Ex: http://user:pass@ip:porta"
+                    value={inputProxy}
+                    onChange={(e) => setInputProxy(e.target.value)}
                   />
                 </div>
               </div>
